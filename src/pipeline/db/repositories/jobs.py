@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, text, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
 
 from pipeline.db.models import Job, JobStep
@@ -64,13 +64,17 @@ def create_job(
     max_recoveries: int,
     idempotency_key: str | None = None,
     request_fingerprint: str | None = None,
+    job_id: UUID | None = None,
 ) -> Job:
-    """Insert the job and its steps in the caller's transaction. The job is claimable at once."""
+    """Insert the job and its steps in the caller's transaction. The job is claimable at once.
+
+    `job_id` is optional so the caller can pick it in advance (the upload is stored under it).
+    """
     if not steps:
         raise ValueError("a job needs at least one step")
 
     job = Job(
-        id=uuid4(),
+        id=job_id or uuid4(),
         api_key_id=api_key_id,
         idempotency_key=idempotency_key,
         request_fingerprint=request_fingerprint,
@@ -98,6 +102,13 @@ def create_job(
     )
     session.flush()
     return job
+
+
+def find_by_idempotency_key(session: Session, api_key_id: str, key: str) -> Job | None:
+    """The job created with this Idempotency-Key by this API key, if any."""
+    return session.execute(
+        select(Job).where(Job.api_key_id == api_key_id, Job.idempotency_key == key)
+    ).scalar_one_or_none()
 
 
 def claim_next(session: Session, *, worker_id: str) -> ClaimedJob | None:

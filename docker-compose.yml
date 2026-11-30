@@ -1,5 +1,11 @@
 # Services are added as the code for them lands (see TASKS.md):
-#   T0 postgres · T8 migrate + api · T9 worker · T12 reaper · T14 cleaner · T16 tests profile
+#   T7 postgres · T8 migrate + api · T9 worker · T12 reaper · T14 cleaner · T16 tests profile
+x-app-env: &app-env
+  DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-pipeline}:${POSTGRES_PASSWORD:-pipeline}@postgres:5432/${POSTGRES_DB:-pipeline}
+  STORAGE_ROOT: /data
+  API_KEYS: ${API_KEYS:-dev-key}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+
 services:
   postgres:
     image: postgres:16
@@ -17,5 +23,33 @@ services:
       timeout: 3s
       retries: 15
 
+  migrate:
+    build: .
+    image: file-pipeline:dev
+    command: ["alembic", "upgrade", "head"]
+    environment: *app-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build: .
+    image: file-pipeline:dev
+    environment: *app-env
+    ports:
+      - "8000:8000"
+    volumes:
+      - data:/data
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz', timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 10
+
 volumes:
   pgdata:
+  data:
