@@ -43,7 +43,7 @@ from pipeline.steps.registry import get_runner
 from pipeline.storage import paths
 from pipeline.storage.local import LocalStorage
 from pipeline.worker.backoff import RetryPolicy
-from pipeline.worker.cancel import REASON_CANCEL, StopWatch
+from pipeline.worker.monitor import REASON_CANCEL, LeaseMonitor
 
 log = get_logger(__name__)
 INTERMEDIATE_EXTENSION = "bin"  # the real type is known only after the step runs; kept in the DB
@@ -61,7 +61,7 @@ class _Current:
 @dataclass(frozen=True)
 class _Settings:
     policy: RetryPolicy
-    cancel_check_interval: float
+    monitor: LeaseMonitor
 
 
 def execute_job(
@@ -70,24 +70,30 @@ def execute_job(
     session_factory: sessionmaker[Session],
     storage: LocalStorage,
     policy: RetryPolicy | None = None,
-    cancel_check_interval: float = 1.0,
+    heartbeat_interval: float = 10.0,
+    stall_timeout: float = 120.0,
 ) -> None:
     """Run the job until it is COMPLETED, FAILED, CANCELLED, requeued, or the lease is lost."""
-    options = _Settings(policy or RetryPolicy(), cancel_check_interval)
+    monitor = LeaseMonitor(session_factory, job_id, lease_token, heartbeat_interval, stall_timeout)
+    options = _Settings(policy or RetryPolicy(), monitor)
     with job_context(job_id=str(job_id), lease_token=lease_token):
-        spec, current, start = _resume_point(session_factory, job_id, storage)
-        log.info("job.started", first_step=start, steps=len(spec.pipeline))
+        monitor.start()
+        try:
+            spec, current, start = _resume_point(session_factory, job_id, storage)
+            log.info("job.started", first_step=start, steps=len(spec.pipeline))
 
-        for index in range(start, len(spec.pipeline)):
-            next_file = _run_step(
-                session_factory, storage, job_id, lease_token, index, spec.pipeline[index],
-                current, options,
-            )  # fmt: skip
-            if next_file is None:
-                return  # failed, cancelled, requeued (all recorded) or lease lost
-            current = next_file
+            for index in range(start, len(spec.pipeline)):
+                next_file = _run_step(
+                    session_factory, storage, job_id, lease_token, index, spec.pipeline[index],
+                    current, options,
+                )  # fmt: skip
+                if next_file is None:
+                    return  # failed, cancelled, requeued (all recorded) or lease lost
+                current = next_file
 
-        _complete(session_factory, job_id, lease_token, current)
+            _complete(session_factory, job_id, lease_token, current)
+        finally:
+            monitor.stop()
 
 
 def _resume_point(
@@ -136,6 +142,7 @@ def _run_step(
 ) -> _Current | None:
     """Run one step. Returns the file for the next step, or None if the job stopped here."""
     with job_context(step_index=index, step_type=step.step):
+        options.monitor.report(0)  # a new step starts with a fresh stall timer
         if not _start(session_factory, job_id, token, index, current.file_id):
             return None
         attempt, max_attempts = _attempts(session_factory, job_id, index)
@@ -158,19 +165,19 @@ def _run_step(
             return None
 
         output_rel = paths.step_output_path(job_id, token, index, step.step, INTERMEDIATE_EXTENSION)
-        watch = StopWatch(session_factory, job_id, token, options.cancel_check_interval)
         ctx = StepContext(
             input_path=current.path,
             input_type=current.file_type,
             output_path=storage.resolve(output_rel),
             params=step.params,
-            should_stop=watch.should_stop,
+            progress=options.monitor,
+            should_stop=options.monitor.should_stop,
         )
         started = time.monotonic()
         try:
             result: StepResult = runner.run(ctx)
         except StepInterruptedError:
-            return _interrupted(session_factory, job_id, token, index, watch)
+            return _interrupted(session_factory, job_id, token, index, options.monitor.reason)
         except PermanentStepError as e:
             _fail(session_factory, job_id, token, index, ErrorType.PERMANENT, str(e))
             return None
@@ -314,9 +321,9 @@ def _interrupted(
     job_id: UUID,
     token: int,
     index: int,
-    watch: StopWatch,
+    reason: str | None,
 ) -> None:
-    if watch.reason != REASON_CANCEL:
+    if reason != REASON_CANCEL:
         log.warning("lease.lost", phase="running")
         return None  # someone else owns the job now; the running step's output is discarded
     with session_factory() as session:
