@@ -48,6 +48,9 @@ class Settings(BaseSettings):
     webhook_timeout_seconds: PositiveInt = 5
     webhook_allow_private: bool = False  # local testing only
     webhook_allow_http: bool = False  # local testing only
+    public_base_url: str = (
+        ""  # prefix for result links in webhook payloads, e.g. https://api.example
+    )
 
     # --- limits for archives and JSON
     max_decompressed_bytes: PositiveInt = 500 * 1024 * 1024

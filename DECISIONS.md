@@ -146,17 +146,53 @@ TODO (author): write this in your own words, honestly.
 
 ---
 
-## Webhook Reliability
+## Webhook Reliability (T13)
 
-_Planned (T13)._ At-least-once delivery with a stable `event_id` (`{job_id}:completed`) in the
-body and in an `X-Event-Id` header, so the receiver can deduplicate; HMAC-SHA256 signature in
-`X-Signature`. Timeout 5 s; 2xx is success; 5xx/408/429/network errors are retried with backoff
-(5 attempts by default); other 4xx are permanent. **A failed webhook does not fail the job:**
-the data was processed successfully, so the job is COMPLETED and the `notify` step is FAILED
-with the error visible in the status API. Exactly-once delivery is impossible over HTTP; a crash
-between the send and the database write causes a duplicate send with the same `event_id`.
-SSRF protection: https only, and hosts resolving to loopback/private/link-local addresses are
-refused (known gap: DNS rebinding between check and connect).
+**Approach chosen:** `notify` is the last step. It sends one signed JSON event per job, and
+retries transient failures with the same backoff as any other step.
+
+**Payload and signature:** `event_id` is `<job_id>:completed`, the same on every attempt; it is
+also sent as `X-Event-Id`. The body carries the status, the result link and the result's size,
+sha256 and content type. The body is signed with HMAC-SHA256 over the exact bytes sent, in
+`X-Signature: sha256=<hex>`. The receiver recomputes the signature with the shared secret.
+
+**Delivery rules:**
+- 2xx: success.
+- 408, 429, 5xx, timeouts and network errors: transient. Retried with backoff, up to the
+  step's attempts (5 by default for `notify`).
+- Other 4xx and any 3xx: permanent. Redirects are not followed, so a redirect cannot lead to an
+  address that the URL check never saw.
+- **A webhook that cannot be delivered does not fail the job.** The data was processed
+  correctly, so the job is COMPLETED and the notify step is FAILED with the reason (visible in
+  the status API). This is the one case where a step's failure does not fail the job.
+- A failed earlier step means `notify` is SKIPPED, so no webhook is sent for a failed job.
+
+**Duplicates:** delivery is at-least-once. A crash between a successful send and the database
+write sends the event again with the same `event_id`, and the receiver drops it. Exactly-once
+delivery is not possible over HTTP. The `completed_at` in the body is set per attempt, so two
+attempts of the same event differ in that field only; `event_id` is the key to use.
+
+**SSRF protection (`webhooks/ssrf.py`):** https only. Every address the host resolves to must be
+public: loopback, private, link-local (including the cloud metadata address 169.254.169.254),
+reserved, multicast and unspecified addresses are refused, including IPv4 written as IPv6. The
+check runs on every attempt. `WEBHOOK_ALLOW_PRIVATE` and `WEBHOOK_ALLOW_HTTP` exist only for
+local demos and default to false.
+
+**Decisions:**
+- The URL is checked when the step runs, not at upload. A check at upload would need a DNS
+  lookup during the request, and the answer can change. The cost is that a bad URL is found
+  after processing, not before.
+- The secret defaults to a development value. Outside development it must be set.
+
+**Known gaps:**
+- DNS rebinding: the name is resolved for the check and again for the request. A production
+  fix connects to the checked address.
+- The result link is relative unless `PUBLIC_BASE_URL` is set.
+
+**Measured (containers, a local receiver that answers 503 then 200):** the first attempt failed,
+the retry came 4 s later (backoff with jitter), the second attempt was delivered with the same
+`event_id` and a valid signature. With the secure defaults, the same receiver was refused
+(http on a private address), the job completed, and nothing was sent.
 
 ## Queue and Concurrency
 

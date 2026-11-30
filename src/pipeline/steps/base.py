@@ -10,6 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar, Protocol
+from uuid import UUID
 
 from pydantic import BaseModel
 
@@ -51,6 +52,7 @@ class StepContext[P: BaseModel]:
     progress: ProgressReporter = field(default_factory=NullProgress)
     should_stop: StopCheck = never_stop
     log: Any = field(default_factory=get_logger)
+    job_id: UUID | None = None  # for steps that refer to the job (notify); never used for storage
 
     def checkpoint(self, bytes_processed: int) -> None:
         """Call every few thousand rows or a few chunks.
