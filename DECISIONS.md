@@ -218,6 +218,29 @@ validates.
   reaper recovers it (T12).
 - Progress is coarse (steps, not rows) until T15.
 
+## Pipelines and Testing (T10)
+
+**Chains tested end to end (through the real API, database and worker):**
+- filter -> transform -> select -> convert to JSON -> gzip (the assignment's example, extended)
+- gzip -> gunzip gives back the same bytes
+- zip archive -> unpack -> validate -> select -> convert (the type is only known after unpacking)
+- gzip JSON -> unpack -> validate -> convert to CSV
+- JSON -> filter -> CSV -> select
+- CSV -> JSON -> CSV keeps every cell
+- ten steps, the maximum length
+- a failure in the middle keeps the earlier outputs, marks the failed step, and skips the rest
+- an incompatible chain is refused at upload (422), before anything runs
+
+**Decision: the tests use their own database (`pipeline_test`).** A live worker claims any PENDING
+job it sees, so when the tests shared the stack's database, the worker took some of the jobs in
+the middle of a test run. The concurrency test then reported two jobs as never claimed (1 run in
+5). The claim code was correct; the state of the missing jobs showed another worker had claimed
+them. The fix is a separate database, created on first use.
+
+**Decision: a step that is not implemented fails the job with a clear message.** `notify` is
+accepted by the API, but its worker code comes in T13. Until then the job fails with
+"step 'notify' is not available in this version of the worker", not with a generic internal error.
+
 ## Validation and Security
 
 **Upload API (T8, built):**

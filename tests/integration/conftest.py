@@ -4,21 +4,47 @@ Every test starts from empty tables, so tests are independent of each other and 
 """
 
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 from alembic import command
-from sqlalchemy import text
-from sqlalchemy.engine import Engine
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import Session, sessionmaker
 
 from db_helpers import alembic_config
 from pipeline.config import get_settings
 from pipeline.db.session import make_engine, make_session_factory
+from pipeline_system import System
+
+TEST_DATABASE_NAME = "pipeline_test"
+
+
+def _ensure_test_database(url: str) -> str:
+    """Create the test database if needed and return its URL.
+
+    The tests must never share a database with the running stack: a live worker claims any
+    PENDING job it sees, and would steal jobs from a test run (this happened once, see
+    DECISIONS.md, testing).
+    """
+    target = make_url(url).set(database=TEST_DATABASE_NAME)
+    admin = create_engine(make_url(url).set(database="postgres"), isolation_level="AUTOCOMMIT")
+    try:
+        with admin.connect() as conn:
+            exists = conn.execute(
+                text("SELECT 1 FROM pg_database WHERE datname = :name"),
+                {"name": TEST_DATABASE_NAME},
+            ).first()
+            if exists is None:
+                conn.execute(text(f'CREATE DATABASE "{TEST_DATABASE_NAME}"'))
+    finally:
+        admin.dispose()
+    return target.render_as_string(hide_password=False)
 
 
 @pytest.fixture(scope="session")
 def database_url() -> str:
-    return get_settings().database_url
+    return _ensure_test_database(get_settings().database_url)
 
 
 @pytest.fixture(scope="session")
@@ -46,3 +72,10 @@ def db_session(engine: Engine, session_factory: sessionmaker[Session]) -> Iterat
     yield session
     session.rollback()
     session.close()
+
+
+@pytest.fixture
+def system(database_url: str, tmp_path: Path, db_session) -> System:
+    sys = System(database_url, tmp_path / "store")
+    yield sys
+    sys.client.close()
