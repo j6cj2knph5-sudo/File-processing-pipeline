@@ -22,6 +22,10 @@ class TransientStepError(StepError):
     """Might succeed later (network error, timeout, 5xx webhook, disk full)."""
 
 
+class StepInterruptedError(PipelineError):
+    """A running step was asked to stop (cancel, lease lost, or timeout). Not a failure."""
+
+
 class LeaseLostError(PipelineError):
     """A worker's lease token no longer matches the job: someone else owns it now."""
 
