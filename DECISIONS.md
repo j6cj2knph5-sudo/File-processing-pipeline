@@ -32,6 +32,8 @@ safe, and it keeps the design valid if the limit is raised.
 | validate (JSON) | 87 MB, 700k items | 2.1 MB |
 | transform (CSV) | 63 MB, 800k rows | 0.2 MB |
 | transform (JSON) | 77 MB, 600k items | 0.4 MB |
+| convert (CSV to JSON) | 74 MB, 900k rows | 0.1 MB |
+| convert (JSON to CSV, two passes) | 108 MB, 900k items | 0.6 MB |
 
 Memory is bounded by one row / one item / one 1 MiB chunk. A test asserting a memory bound
 on a ~100 MB file is planned for T16.
@@ -176,6 +178,17 @@ default), an in-process queue (lost on restart).
   test for blanks.
 - In JSON, a missing key that a condition, transform or `select_columns` refers to is a
   permanent error with the item number.
+- `convert` CSV to JSON: every value is a string (no type inference, so `"007"` stays `"007"`).
+- `convert` JSON to CSV: the header is the ordered union of all keys, in first-seen order.
+  Missing keys and `null` become empty cells, booleans become `true`/`false`, and nested
+  lists/objects become JSON text in the cell. The union is built in a first pass, capped at
+  `max_columns` (default 1000) to bound memory and width.
+- `convert` refuses an empty JSON array (or objects without keys). A CSV without a header row
+  could not be read back by this pipeline, so producing one would hand the client a file the
+  pipeline itself rejects.
+- Known limit: CSV output does not neutralise spreadsheet formulas. A cell starting with `=`,
+  `+`, `-` or `@` is written unchanged, so opening the file in a spreadsheet may execute it. A
+  real product would prefix such cells; this is noted, not fixed.
 
 ## Simplifications and Out of Scope
 
