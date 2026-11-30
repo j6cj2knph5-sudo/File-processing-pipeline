@@ -72,6 +72,8 @@ class TransformParams(_Strict):
     def _at_least_one_operation(self) -> "TransformParams":
         if not (self.filter or self.select_columns or self.transforms):
             raise ValueError("give at least one of: filter, select_columns, transforms")
+        if self.select_columns and len(set(self.select_columns)) != len(self.select_columns):
+            raise ValueError("select_columns must not contain duplicates")
         return self
 
 

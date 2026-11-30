@@ -57,6 +57,7 @@ def test_order_is_preserved_exactly() -> None:
         {"step": "notify", "params": {"webhook_url": "not a url"}},
         {"step": "transform", "params": {}},  # nothing to do
         {"step": "transform", "params": {"select_columns": []}},
+        {"step": "transform", "params": {"select_columns": ["a", "a"]}},  # duplicates
         {"step": "transform", "params": {"transforms": [{"column": "a", "op": "reverse"}]}},
     ],
 )
