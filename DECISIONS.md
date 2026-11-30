@@ -34,6 +34,9 @@ safe, and it keeps the design valid if the limit is raised.
 | transform (JSON) | 77 MB, 600k items | 0.4 MB |
 | convert (CSV to JSON) | 74 MB, 900k rows | 0.1 MB |
 | convert (JSON to CSV, two passes) | 108 MB, 900k items | 0.6 MB |
+| compress (gzip) | 91 MB CSV | 2.4 MB (4.4 MB output) |
+| decompress (gzip) | 91 MB | 3.5 MB |
+| decompress (zip, one member) | 4 MB zip, 91 MB member | streamed, same bound |
 
 Memory is bounded by one row / one item / one 1 MiB chunk. A test asserting a memory bound
 on a ~100 MB file is planned for T16.
@@ -186,6 +189,27 @@ default), an in-process queue (lost on restart).
 - `convert` refuses an empty JSON array (or objects without keys). A CSV without a header row
   could not be read back by this pipeline, so producing one would hand the client a file the
   pipeline itself rejects.
+- `compress` writes gzip with `mtime=0` and no filename, so the same input always gives the
+  same bytes and sha256 (useful for idempotent re-runs and for comparing results).
+- `decompress` detects gzip or zip from the content. The decompressed file's type is detected
+  from its content too, and the next steps check it. Unsupported content is a permanent error
+  and no output is kept.
+- **Zip policy** (strict, on purpose): exactly one regular file. Refused: zero or several
+  files, directory entries, encrypted members, absolute paths, `..` components, backslashes
+  and drive letters. Consequence: a zip made on macOS with a `__MACOSX/` folder is refused;
+  the client must send a zip with only the data file.
+- **Limits:** the decompressed size may not exceed 500 MiB. For zip, the declared compression
+  ratio may not exceed 100:1 once the file is over 1 MiB (small files compress oddly). Declared
+  sizes can lie, so both limits are enforced again on the bytes actually extracted.
+- **Why the ratio is only a heuristic for zip and not for gzip:** the absolute size limit
+  is what really protects the worker. A gzip of zeros shrinks about 1000:1, so a ratio limit
+  there would refuse legitimate, very repetitive files. Measured: a 2 GB zip of zeros is about
+  2 MB on disk and is refused in about 1 ms by its declared size, before extraction starts.
+- **Error classification:** only errors raised while *reading* a compressed stream are
+  "corrupt or truncated" (permanent). Errors while *writing* (disk full) are not caught there,
+  so the executor can treat them as transient.
+- Known limit: a streamed member's real compressed size is taken from the zip header, so a
+  crafted header can understate it; the absolute byte limit still holds.
 - Known limit: CSV output does not neutralise spreadsheet formulas. A cell starting with `=`,
   `+`, `-` or `@` is written unchanged, so opening the file in a spreadsheet may execute it. A
   real product would prefix such cells; this is noted, not fixed.
