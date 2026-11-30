@@ -1,5 +1,6 @@
 """T11: retries with backoff, attempt limits, cancellation, and skipping after failures."""
 
+import time
 from pathlib import Path
 
 import pytest
@@ -242,6 +243,7 @@ class TestCancel:
             def run(self, ctx):
                 response = self.cancel_request()
                 assert response.status_code == 202  # running jobs are asked, not cancelled at once
+                time.sleep(0.3)  # give the heartbeat thread time to read the flag (interval 0.05)
                 return real("transform").run(ctx)
 
             @staticmethod
@@ -253,7 +255,7 @@ class TestCancel:
             "get_runner",
             lambda name: CancelThenRun() if name == "transform" else real(name),
         )
-        run_once(system.sessions, system.storage, "w", cancel_check_interval=0)
+        run_once(system.sessions, system.storage, "w", heartbeat_interval=0.05)
 
         assert job_state(db_session, job_id).status == "CANCELLED"
         steps = steps_of(db_session, job_id)

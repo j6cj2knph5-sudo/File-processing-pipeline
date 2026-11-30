@@ -29,7 +29,8 @@ def run_once(
     storage: LocalStorage,
     worker_id: str,
     policy: RetryPolicy | None = None,
-    cancel_check_interval: float = 1.0,
+    heartbeat_interval: float = 10.0,
+    stall_timeout: float = 120.0,
 ) -> bool:
     """Claim and run one job. Returns False when the queue was empty."""
     with session_factory() as session:
@@ -44,7 +45,8 @@ def run_once(
         session_factory,
         storage,
         policy=policy,
-        cancel_check_interval=cancel_check_interval,
+        heartbeat_interval=heartbeat_interval,
+        stall_timeout=stall_timeout,
     )
     return True
 
@@ -56,10 +58,14 @@ def run_forever(settings: Settings, stop: threading.Event) -> None:
     storage = LocalStorage(settings.storage_root)
     worker_id = new_worker_id()
     policy = RetryPolicy.from_settings(settings)
+    timing = {
+        "heartbeat_interval": float(settings.heartbeat_interval_seconds),
+        "stall_timeout": float(settings.stall_timeout_seconds),
+    }
     log.info("worker.started", worker_id=worker_id)
     try:
         while not stop.is_set():
-            if not run_once(session_factory, storage, worker_id, policy):
+            if not run_once(session_factory, storage, worker_id, policy, **timing):
                 stop.wait(settings.worker_poll_interval_seconds)
     finally:
         engine.dispose()

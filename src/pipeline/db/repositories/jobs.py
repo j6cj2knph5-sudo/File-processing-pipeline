@@ -245,6 +245,81 @@ def request_cancel(session: Session, job_id: UUID) -> str:
     return CancelOutcome.TERMINAL
 
 
+class ResumeOutcome:
+    RESUMED = "resumed"
+    NOT_FAILED = "not_failed"  # only FAILED jobs can be resumed
+    EXPIRED = "expired"  # some file the job needs is gone
+
+
+def resume_job(session: Session, job_id: UUID) -> str:
+    """Put a FAILED job back to PENDING. Completed steps are kept and are not run again.
+
+    Also clears `expires_at` on the files the job needs, in the same transaction. Without that, a
+    job that failed, was given a retention deadline and then resumed could have its files deleted
+    while it is running again (the bug in the plan's section 5.5, fixed here).
+    """
+    job = session.execute(select(Job).where(Job.id == job_id).with_for_update()).scalar_one()
+    if job.status != JobStatus.FAILED.value:
+        return ResumeOutcome.NOT_FAILED
+
+    steps = session.scalars(select(JobStep).where(JobStep.job_id == job_id)).all()
+    needed = [job.input_file_id] + [
+        step.output_file_id
+        for step in steps
+        if step.status == StepStatus.COMPLETED.value and step.output_file_id is not None
+    ]
+    gone = session.execute(
+        text(
+            "SELECT count(*) FROM file_references WHERE id = ANY(:ids) "
+            "AND (deleted_at IS NOT NULL OR (expires_at IS NOT NULL AND expires_at < now()))"
+        ),
+        {"ids": needed},
+    ).scalar_one()
+    if gone:
+        return ResumeOutcome.EXPIRED
+
+    session.execute(
+        text("UPDATE file_references SET expires_at = NULL WHERE id = ANY(:ids)"),
+        {"ids": needed},
+    )
+    session.execute(
+        update(JobStep)
+        .where(
+            JobStep.job_id == job_id,
+            JobStep.status.in_([StepStatus.FAILED.value, StepStatus.SKIPPED.value]),
+        )
+        .values(
+            status=StepStatus.PENDING.value,
+            attempt=0,
+            error_type=None,
+            error_message=None,
+            completed_at=None,
+            duration_ms=None,
+            progress_percent=0,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    first_pending = min(
+        step.step_index for step in steps if step.status != StepStatus.COMPLETED.value
+    )
+    session.execute(
+        update(Job)
+        .where(Job.id == job_id)
+        .values(
+            status=JobStatus.PENDING.value,
+            current_step_index=first_pending,
+            error_message=None,
+            completed_at=None,
+            recovery_count=0,
+            worker_id=None,
+            heartbeat_at=None,
+            available_at=func.now(),
+        )
+        .execution_options(synchronize_session=False)
+    )
+    return ResumeOutcome.RESUMED
+
+
 def _fenced_update(
     session: Session,
     job_id: UUID,

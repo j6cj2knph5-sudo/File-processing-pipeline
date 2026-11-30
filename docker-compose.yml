@@ -5,6 +5,10 @@ x-app-env: &app-env
   STORAGE_ROOT: /data
   API_KEYS: ${API_KEYS:-dev-key}
   LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  HEARTBEAT_INTERVAL_SECONDS: ${HEARTBEAT_INTERVAL_SECONDS:-10}
+  HEARTBEAT_TIMEOUT_SECONDS: ${HEARTBEAT_TIMEOUT_SECONDS:-60}
+  STALL_TIMEOUT_SECONDS: ${STALL_TIMEOUT_SECONDS:-120}
+  REAPER_INTERVAL_SECONDS: ${REAPER_INTERVAL_SECONDS:-30}
 
 services:
   postgres:
@@ -39,6 +43,15 @@ services:
     environment: *app-env
     volumes:
       - data:/data
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  reaper:
+    image: file-pipeline:dev
+    command: ["python", "-m", "pipeline.maintenance.reaper"]
+    environment: *app-env
     depends_on:
       migrate:
         condition: service_completed_successfully

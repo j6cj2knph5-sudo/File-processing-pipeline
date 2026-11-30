@@ -56,6 +56,7 @@ def get_job(
         completed_at=job.completed_at,
         error=_error(job, steps),
         cancel_requested=job.cancel_requested,
+        recovery_count=job.recovery_count,
         result=_result(job, output),
         steps=[_step_out(job.id, step) for step in steps],
     )

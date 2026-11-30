@@ -54,6 +54,7 @@ class JobStatus(BaseModel):
     completed_at: datetime | None
     error: ErrorOut | None
     cancel_requested: bool = False
+    recovery_count: int = 0
     result: ResultOut | None
     steps: list[StepOut]
 
@@ -62,3 +63,8 @@ class CancelOut(BaseModel):
     job_id: UUID
     status: str
     cancel_requested: bool
+
+
+class ResumeOut(BaseModel):
+    job_id: UUID
+    status: str

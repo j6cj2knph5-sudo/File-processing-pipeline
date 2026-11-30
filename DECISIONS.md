@@ -255,6 +255,52 @@ them. The fix is a separate database, created on first use.
 accepted by the API, but its worker code comes in T13. Until then the job fails with
 "step 'notify' is not available in this version of the worker", not with a generic internal error.
 
+## Recovery (T12)
+
+**Approach chosen:** every running job has a lease monitor in its own thread, with its own
+database connections. Every `HEARTBEAT_INTERVAL_SECONDS` (default 10) it renews the lease
+(`heartbeat_at = now()`), reads the cancel flag, and checks the lease token. A separate reaper
+process finds `PROCESSING` jobs whose heartbeat is older than `HEARTBEAT_TIMEOUT_SECONDS`
+(default 60) and recovers them.
+
+**Decisions:**
+- **Stalls count as dead.** A step that reports no progress for `STALL_TIMEOUT_SECONDS` (default
+  120) stops being renewed, so a hung step looks the same as a dead worker. Its result is
+  refused when it tries to write, because the job has moved on.
+- **Recovery requeues; it does not fail.** The job goes back to PENDING, its running step goes
+  back to PENDING, and `recovery_count` goes up. Completed steps are kept. After
+  `MAX_RECOVERIES` (default 3) the job FAILS with "worker lost too many times", so one bad input
+  that crashes every worker cannot loop forever.
+- **A recovered step keeps its attempt count.** The crashed run counts as an attempt, so after a
+  crash the step may have one attempt fewer left. The recovery limit bounds crash loops; the
+  attempt limit still bounds transient errors.
+- **The reaper writes status only** and never deletes files. Each job is locked (SKIP LOCKED) and
+  every update repeats the stale-heartbeat condition, so several reapers can run safely and each
+  job is recovered once.
+- **Fencing after recovery:** a late write from the dead or stalled worker is refused twice
+  over. Its token no longer matches, and the job is no longer PROCESSING.
+- **Resume** (`POST /jobs/{id}/resume`) runs a FAILED job again from its first step that did not
+  complete. It resets the failed and skipped steps, and it refuses (409) if a file the job needs
+  has been removed or has expired. Resume clears `expires_at` on those files in the same
+  transaction. Without that, a job with a retention deadline could be resumed while its files
+  were scheduled for deletion. This is the bug listed in the plan's section 5.5, and a test
+  covers it.
+
+**Measured (containers, SIGKILL on the worker during the transform of a 21 MB file):**
+- the job stopped renewing its heartbeat at the kill; the reaper requeued it 8 s later (the demo
+  timeout), with `recovery_count=1`;
+- the replacement worker started at step 1: validate was not run again (its one run is in the
+  log), transform ran again, and the job completed. Total time after the kill: about 14 s.
+
+**Known limits:**
+- Docker's `unless-stopped` policy does not restart a container that was killed with
+  `docker compose kill`, so the replacement worker has to be started by hand in the demo. A real
+  crash (exit code not caused by a manual stop) would be restarted by the policy.
+- The cancel check and the heartbeat now share one thread. The step's stop signal therefore
+  arrives within one heartbeat interval.
+- Recovery is only as fast as the timeout: a 60 s default means up to a minute without progress
+  for the client.
+
 ## Validation and Security
 
 **Upload API (T8, built):**
