@@ -9,8 +9,10 @@
 **Approach chosen:** Nothing ever reads a whole file into memory. Every read and write of user
 data is streamed or chunked, and every step writes its output to disk.
 
-- Uploads _(planned, T8)_: copied to disk in 1 MiB chunks while counting bytes and hashing;
-  aborted with 413 and the partial file deleted once the 100 MiB limit is passed.
+- Uploads (T8): copied to disk in 1 MiB chunks while counting bytes and hashing; aborted with
+  413 once the 100 MiB limit is passed, and the partial file is discarded. A Content-Length
+  above the limit plus 1 MiB of multipart overhead is refused before any bytes are read (a fast
+  path only: the header can be forged, so the streamed count always runs).
 - CSV is read with `csv.reader` over a text stream, one row at a time (strict mode, 10 MiB
   per-field limit so an unclosed quote cannot swallow the rest of the file into one cell).
 - JSON is read with `ijson`, which yields one array item at a time.
@@ -47,7 +49,9 @@ on a ~100 MB file is planned for T16.
 - JSON floats are read as Python `float`: numbers with more than ~15 significant digits lose
   precision.
 - Starlette spools a multipart upload to a temp file before the handler runs, so the size limit
-  is enforced after receipt, not mid-transfer _(planned note for T8)_.
+  is enforced after receipt, not mid-transfer. Spooling is bounded by Starlette's own threshold,
+  so memory stays flat; a true early abort would need a streaming multipart parser or a proxy
+  limit (listed under simplifications).
 
 ---
 
@@ -181,6 +185,30 @@ all workers must agree on it (they do: one Postgres).
 
 ## Validation and Security
 
+**Upload API (T8, built):**
+- Authentication: `X-API-Key` is compared in constant time (`hmac.compare_digest`). Jobs store
+  only a 32-character SHA-256 prefix of the key (`api_key_id`), never the key. A job is visible
+  only to the key that created it (the status and download endpoints in T9 enforce this).
+- Every error has one shape, `{"error": {"code", "message", "details"}}`. Stack traces are
+  logged on the server and never returned. Unknown exceptions become a generic 500.
+- Idempotency: the file hash is part of the request fingerprint, so the upload is stored before
+  the key is checked. A replay therefore uploads the file again and then discards it. That is
+  wasted bandwidth, not a wrong result. A concurrent duplicate that loses the race on the unique
+  constraint is handled the same way.
+- Rejected uploads leave nothing behind: the file is written to a temporary name and renamed into
+  place only after the size, type and pipeline-chain checks have passed. Directories created for
+  a rejected upload may remain empty; the cleaner (T14) removes them.
+- Client filenames are sanitised before they are used in a path or stored (`../` and `\` are
+  removed). A filename whose extension contradicts the content is accepted, the content wins,
+  and a warning is logged.
+- Request ids: a client-supplied `X-Request-Id` is kept only if it is short and plain
+  (letters, digits, `-`, `_`, `.`); anything else is replaced, so log lines cannot be forged.
+
+**Docker (T8):** the image runs as a non-root user (uid 10001). Dependencies come from `uv.lock`
+with `--frozen`, so the image installs exactly what was tested. Tests and the `.git` directory
+are excluded from the build context.
+
+
 - Pipeline definitions are validated with strict Pydantic models: unknown keys are rejected,
   and there is no expression evaluation anywhere (`eval`/`exec`); filters use a closed set of
   operators.
@@ -188,8 +216,9 @@ all workers must agree on it (they do: one Postgres).
   client's `Content-Type`.
 - Client filenames are reduced to a single safe path component; storage paths are resolved and
   refused if they escape the storage root (including via symlinks).
-- _Planned:_ zip extraction limits (single file, no `..`, size and ratio limits) in T6; API-key
-  scoping of jobs in T8.
+- Zip extraction limits are built (T6, see the compression section). Job visibility per API key
+  is enforced on the status and download endpoints (T9); the upload path already stores the key
+  hash on every job.
 
 ## Assumptions
 
