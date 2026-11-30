@@ -33,6 +33,17 @@ services:
         condition: service_healthy
     restart: "no"
 
+  worker:
+    image: file-pipeline:dev
+    command: ["python", "-m", "pipeline.worker"]
+    environment: *app-env
+    volumes:
+      - data:/data
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
   api:
     build: .
     image: file-pipeline:dev

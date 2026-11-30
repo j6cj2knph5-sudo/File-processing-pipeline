@@ -56,6 +56,9 @@ class TestCsv:
         cut = next(n for n in range(SNIFF_BYTES, SNIFF_BYTES + 4) if not _is_valid_utf8(data[:n]))
         assert sniff_file_type(data[:cut]) is FileType.CSV  # the cut is inside a character
 
+    def test_ragged_rows_are_still_csv_so_validate_can_report_the_line(self) -> None:
+        assert sniff_file_type(b"name,email\nbob,b@x.com\nann\n") is FileType.CSV
+
     def test_single_column_text_is_not_csv(self) -> None:
         assert sniff_file_type(b"name\nbob\nann\n") is None
 

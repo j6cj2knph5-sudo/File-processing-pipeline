@@ -1,7 +1,9 @@
 """File references: metadata for every input, intermediate and output file."""
 
 from datetime import datetime
+from uuid import UUID
 
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from pipeline.db.models import FileReference
@@ -31,3 +33,13 @@ def create_file(
     session.add(row)
     session.flush()
     return row
+
+
+def promote_to_output(session: Session, file_id: UUID) -> None:
+    """Mark a finished intermediate as the job's output. Input files keep their kind."""
+    session.execute(
+        update(FileReference)
+        .where(FileReference.id == file_id, FileReference.kind == FileKind.INTERMEDIATE.value)
+        .values(kind=FileKind.OUTPUT.value)
+        .execution_options(synchronize_session=False)
+    )

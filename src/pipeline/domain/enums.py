@@ -48,6 +48,13 @@ class FileType(StrEnum):
     def extension(self) -> str:
         return _EXTENSIONS[self]
 
+    @classmethod
+    def from_mime(cls, mime_type: str) -> "FileType":
+        for file_type, mime in _MIME_TYPES.items():
+            if mime == mime_type:
+                return file_type
+        raise ValueError(f"no file type for MIME type {mime_type!r}")
+
 
 _MIME_TYPES = {
     FileType.CSV: "text/csv",

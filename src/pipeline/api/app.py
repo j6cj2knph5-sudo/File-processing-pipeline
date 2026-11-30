@@ -9,7 +9,7 @@ from fastapi import FastAPI, Request, Response
 
 from pipeline import __version__
 from pipeline.api.errors import install_error_handlers
-from pipeline.api.routes import health, jobs
+from pipeline.api.routes import health, jobs, results, status
 from pipeline.config import Settings
 from pipeline.config import get_settings as load_settings
 from pipeline.db.session import make_engine, make_session_factory
@@ -39,6 +39,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.middleware("http")(_request_context)
     app.include_router(health.router)
     app.include_router(jobs.router)
+    app.include_router(status.router)
+    app.include_router(results.router)
     return app
 
 

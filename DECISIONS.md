@@ -183,6 +183,41 @@ queries: the claim (`PENDING` by `available_at`, `created_at`) and the reaper
 reaper, heartbeat and resume are not written yet; `available_at` uses the database clock, so
 all workers must agree on it (they do: one Postgres).
 
+## Execution, Status and Downloads (T9)
+
+**Approach chosen:** a worker claims a job, then runs its steps in order. Each step is committed
+separately: `RUNNING` first, then the run (writing a temporary file), then one transaction that
+registers the output file and marks the step `COMPLETED`. Every write is fenced by the lease
+token. If the lease is lost, the worker stops at once and deletes the output of the step it was
+running. The job's output is the last file produced, or the input when the pipeline only
+validates.
+
+**Decisions:**
+- **Start, then check the input.** A step is marked `RUNNING` before its input type is checked.
+  An input that does not match is recorded as that step failing. Checking before starting caused
+  a real bug (the step was still `PENDING` when marked `FAILED`), found by the tests.
+- **Ragged CSV is accepted at upload.** A file whose rows have different field counts is still
+  recognised as CSV, using the delimiter that splits the header most. The `validate` step then
+  reports the line number. Rejecting it at upload would hide the line number from the client.
+- **The file on disk has a generic extension** (`.bin`), because the type is only known after the
+  step runs. The type is stored in the database, and the download name has the real extension
+  (`step2_convert.json`).
+- **A step's output path includes the lease token** (`l<token>/`), so a stale worker cannot
+  overwrite a newer worker's files.
+- **Status:** `progress_percent` is the share of completed steps, plus the running step's own
+  percentage (which is 0 or 100 until T15). Another key's job returns 404, not 403, so job ids
+  cannot be probed.
+- **Downloads:** 409 until the job is `COMPLETED`; 410 once the file is marked deleted or is
+  missing from disk; 404 for a passthrough step, which has no output of its own.
+
+**Known limits (closed in later tasks):**
+- A transient error currently fails the job. Retries with backoff come in T11.
+- An unexpected exception is recorded as a permanent error, with a generic message. The full
+  traceback goes to the log only.
+- If a worker dies mid-step, the job stays `PROCESSING` and the step stays `RUNNING` until the
+  reaper recovers it (T12).
+- Progress is coarse (steps, not rows) until T15.
+
 ## Validation and Security
 
 **Upload API (T8, built):**
