@@ -194,6 +194,57 @@ def release_for_retry(
     )
 
 
+def mark_cancelled(session: Session, job_id: UUID, token: int) -> bool:
+    """PROCESSING -> CANCELLED, by the worker that saw the cancel request."""
+    assert_job_transition(JobStatus.PROCESSING, JobStatus.CANCELLED)
+    return _fenced_update(
+        session,
+        job_id,
+        token,
+        from_status=JobStatus.PROCESSING,
+        values={
+            "status": JobStatus.CANCELLED.value,
+            "completed_at": func.now(),
+            "worker_id": None,
+            "heartbeat_at": None,
+        },
+    )
+
+
+class CancelOutcome:
+    CANCELLED = "cancelled"  # was PENDING: cancelled at once
+    REQUESTED = "requested"  # is PROCESSING: the worker will stop it at its next check
+    TERMINAL = "terminal"  # already finished, nothing to cancel
+
+
+def request_cancel(session: Session, job_id: UUID) -> str:
+    """Cancel a job if it is still PENDING; otherwise ask a running worker to stop it."""
+    pending = session.execute(
+        update(Job)
+        .where(Job.id == job_id, Job.status == JobStatus.PENDING.value)
+        .values(status=JobStatus.CANCELLED.value, completed_at=func.now())
+        .execution_options(synchronize_session=False)
+    )
+    if pending.rowcount == 1:
+        session.execute(
+            update(JobStep)
+            .where(JobStep.job_id == job_id, JobStep.status == StepStatus.PENDING.value)
+            .values(status=StepStatus.SKIPPED.value)
+            .execution_options(synchronize_session=False)
+        )
+        return CancelOutcome.CANCELLED
+
+    running = session.execute(
+        update(Job)
+        .where(Job.id == job_id, Job.status == JobStatus.PROCESSING.value)
+        .values(cancel_requested=True)
+        .execution_options(synchronize_session=False)
+    )
+    if running.rowcount == 1:
+        return CancelOutcome.REQUESTED
+    return CancelOutcome.TERMINAL
+
+
 def _fenced_update(
     session: Session,
     job_id: UUID,

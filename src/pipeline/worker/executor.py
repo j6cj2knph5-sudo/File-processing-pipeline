@@ -5,15 +5,23 @@ Each step is committed on its own:
 Every write is fenced by the lease token. When the lease is lost the worker stops at once and
 removes the output of the step it was running; the worker that took over decides what happens.
 
-A job that was partly run before (after a crash, in T12) resumes from the first step that is not
-COMPLETED, using the output of the last completed step as its input.
+Failures:
+  permanent (bad data, bad params)  -> step FAILED, later steps SKIPPED, job FAILED
+  transient (or unexpected)         -> step back to PENDING, job back to the queue after a backoff,
+                                       until the step's attempts run out; then as permanent
+  cancel requested                  -> running step and later steps SKIPPED, job CANCELLED
+
+A job that was partly run before resumes from the first step that is not COMPLETED, using the
+output of the last completed step as its input.
 """
 
 import time
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from uuid import UUID
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session, sessionmaker
 
 from pipeline.db.models import FileReference, Job, JobStep
@@ -21,7 +29,12 @@ from pipeline.db.repositories import jobs as job_repo
 from pipeline.db.repositories import steps as step_repo
 from pipeline.db.repositories.files import create_file, promote_to_output
 from pipeline.domain.enums import ErrorType, FileKind, FileType, StepStatus
-from pipeline.domain.errors import IncompatibleStepError, PermanentStepError, TransientStepError
+from pipeline.domain.errors import (
+    IncompatibleStepError,
+    PermanentStepError,
+    StepInterruptedError,
+    TransientStepError,
+)
 from pipeline.domain.pipeline_spec import PipelineSpec, StepSpec
 from pipeline.domain.type_compat import check_step
 from pipeline.logging import get_logger, job_context
@@ -29,6 +42,8 @@ from pipeline.steps.base import StepContext, StepResult
 from pipeline.steps.registry import get_runner
 from pipeline.storage import paths
 from pipeline.storage.local import LocalStorage
+from pipeline.worker.backoff import RetryPolicy
+from pipeline.worker.cancel import REASON_CANCEL, StopWatch
 
 log = get_logger(__name__)
 INTERMEDIATE_EXTENSION = "bin"  # the real type is known only after the step runs; kept in the DB
@@ -43,23 +58,33 @@ class _Current:
     file_type: FileType
 
 
+@dataclass(frozen=True)
+class _Settings:
+    policy: RetryPolicy
+    cancel_check_interval: float
+
+
 def execute_job(
     job_id: UUID,
     lease_token: int,
     session_factory: sessionmaker[Session],
     storage: LocalStorage,
+    policy: RetryPolicy | None = None,
+    cancel_check_interval: float = 1.0,
 ) -> None:
-    """Run the job to COMPLETED or FAILED, or stop quietly if the lease is lost."""
+    """Run the job until it is COMPLETED, FAILED, CANCELLED, requeued, or the lease is lost."""
+    options = _Settings(policy or RetryPolicy(), cancel_check_interval)
     with job_context(job_id=str(job_id), lease_token=lease_token):
         spec, current, start = _resume_point(session_factory, job_id, storage)
         log.info("job.started", first_step=start, steps=len(spec.pipeline))
 
         for index in range(start, len(spec.pipeline)):
             next_file = _run_step(
-                session_factory, storage, job_id, lease_token, index, spec.pipeline[index], current
-            )
+                session_factory, storage, job_id, lease_token, index, spec.pipeline[index],
+                current, options,
+            )  # fmt: skip
             if next_file is None:
-                return  # failed (already recorded) or lease lost (nothing to record)
+                return  # failed, cancelled, requeued (all recorded) or lease lost
             current = next_file
 
         _complete(session_factory, job_id, lease_token, current)
@@ -107,11 +132,13 @@ def _run_step(
     index: int,
     step: StepSpec,
     current: _Current,
+    options: _Settings,
 ) -> _Current | None:
     """Run one step. Returns the file for the next step, or None if the job stopped here."""
     with job_context(step_index=index, step_type=step.step):
         if not _start(session_factory, job_id, token, index, current.file_id):
             return None
+        attempt, max_attempts = _attempts(session_factory, job_id, index)
 
         # Checked after the step starts, so an input mismatch is recorded as a failure of a step
         # that ran (RUNNING -> FAILED), rather than a change to a step that never started.
@@ -121,14 +148,6 @@ def _run_step(
             _fail(session_factory, job_id, token, index, ErrorType.PERMANENT, e.message)
             return None
 
-        output_rel = paths.step_output_path(job_id, token, index, step.step, INTERMEDIATE_EXTENSION)
-        ctx = StepContext(
-            input_path=current.path,
-            input_type=current.file_type,
-            output_path=storage.resolve(output_rel),
-            params=step.params,
-        )
-        started = time.monotonic()
         try:
             runner = get_runner(step.step)
         except KeyError:
@@ -137,18 +156,36 @@ def _run_step(
                 f"step '{step.step}' is not available in this version of the worker",
             )  # fmt: skip
             return None
+
+        output_rel = paths.step_output_path(job_id, token, index, step.step, INTERMEDIATE_EXTENSION)
+        watch = StopWatch(session_factory, job_id, token, options.cancel_check_interval)
+        ctx = StepContext(
+            input_path=current.path,
+            input_type=current.file_type,
+            output_path=storage.resolve(output_rel),
+            params=step.params,
+            should_stop=watch.should_stop,
+        )
+        started = time.monotonic()
         try:
             result: StepResult = runner.run(ctx)
+        except StepInterruptedError:
+            return _interrupted(session_factory, job_id, token, index, watch)
         except PermanentStepError as e:
             _fail(session_factory, job_id, token, index, ErrorType.PERMANENT, str(e))
             return None
         except TransientStepError as e:
-            # T11 turns this into a retry. Until then a transient error fails the job.
-            _fail(session_factory, job_id, token, index, ErrorType.TRANSIENT, str(e))
+            _transient(
+                session_factory, job_id, token, index, attempt, max_attempts, str(e), options
+            )
             return None
         except Exception:
+            # Treated as transient once, then as permanent (the attempt limit decides).
             log.exception("step.internal_error")
-            _fail(session_factory, job_id, token, index, ErrorType.PERMANENT, "internal error")
+            _transient(
+                session_factory, job_id, token, index, attempt, max_attempts,
+                "internal error", options,
+            )  # fmt: skip
             return None
 
         duration_ms = round((time.monotonic() - started) * 1000)
@@ -176,6 +213,12 @@ def _start(
     return True
 
 
+def _attempts(session_factory: sessionmaker[Session], job_id: UUID, index: int) -> tuple[int, int]:
+    with session_factory() as session:
+        step = session.get(JobStep, (job_id, index))
+        return step.attempt, step.max_attempts
+
+
 def _commit_step(
     session_factory: sessionmaker[Session],
     storage: LocalStorage,
@@ -201,7 +244,7 @@ def _commit_step(
                 size=result.output.size,
                 content_type=(result.output_type or current.file_type).mime_type,
                 sha256=result.output.sha256,
-            )
+            )  # fmt: skip
             output_id = row.id
         completed = step_repo.complete_step(
             session,
@@ -227,6 +270,66 @@ def _commit_step(
         path=storage.resolve(output_rel),
         file_type=result.output_type or current.file_type,
     )
+
+
+def _transient(
+    session_factory: sessionmaker[Session],
+    job_id: UUID,
+    token: int,
+    index: int,
+    attempt: int,
+    max_attempts: int,
+    message: str,
+    options: _Settings,
+) -> None:
+    """Retry with backoff while attempts remain; otherwise fail the job."""
+    if attempt >= max_attempts:
+        _fail(
+            session_factory, job_id, token, index, ErrorType.TRANSIENT,
+            f"gave up after {attempt} attempts: {message}",
+        )  # fmt: skip
+        return
+
+    delay = options.policy.delay(attempt)
+    with session_factory() as session:
+        ok = step_repo.retry_step(session, job_id, token, index, message) and (
+            job_repo.release_for_retry(
+                session,
+                job_id,
+                token,
+                available_at=func.now() + timedelta(seconds=delay),
+                message=message,
+            )
+        )
+        if not ok:
+            session.rollback()
+            log.warning("lease.lost", phase="retry")
+            return
+        session.commit()
+    log.info("step.retry_scheduled", attempt=attempt, delay_seconds=round(delay, 2))
+
+
+def _interrupted(
+    session_factory: sessionmaker[Session],
+    job_id: UUID,
+    token: int,
+    index: int,
+    watch: StopWatch,
+) -> None:
+    if watch.reason != REASON_CANCEL:
+        log.warning("lease.lost", phase="running")
+        return None  # someone else owns the job now; the running step's output is discarded
+    with session_factory() as session:
+        ok = step_repo.skip_steps_from(session, job_id, token, index) and (
+            job_repo.mark_cancelled(session, job_id, token)
+        )
+        if not ok:
+            session.rollback()
+            log.warning("lease.lost", phase="cancel")
+            return None
+        session.commit()
+    log.info("job.cancelled", at_step=index)
+    return None
 
 
 def _fail(
