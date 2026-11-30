@@ -130,7 +130,15 @@ def _run_step(
         )
         started = time.monotonic()
         try:
-            result: StepResult = get_runner(step.step).run(ctx)
+            runner = get_runner(step.step)
+        except KeyError:
+            _fail(
+                session_factory, job_id, token, index, ErrorType.PERMANENT,
+                f"step '{step.step}' is not available in this version of the worker",
+            )  # fmt: skip
+            return None
+        try:
+            result: StepResult = runner.run(ctx)
         except PermanentStepError as e:
             _fail(session_factory, job_id, token, index, ErrorType.PERMANENT, str(e))
             return None

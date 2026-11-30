@@ -4,61 +4,15 @@ import gzip
 import json
 from pathlib import Path
 
-import pytest
-from fastapi.testclient import TestClient
 from sqlalchemy import text
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session
 
 from factories import make_csv, write_bytes
-from pipeline.api.app import create_app
-from pipeline.config import Settings
 from pipeline.worker import executor
-from pipeline.worker.main import run_once
+from pipeline_system import System
 
 PEOPLE = [["bob", "bob@example.com", 30], ["ann", "ann@example.com", 25], ["cat", "", 45]]
 VALIDATE = {"step": "validate", "params": {"expected_type": "csv"}}
-
-
-class System:
-    """The API and the worker sharing one database and one storage directory."""
-
-    def __init__(self, database_url: str, store: Path) -> None:
-        self.store = store
-        self.app = create_app(
-            Settings(database_url=database_url, storage_root=store, api_keys="key-a,key-b")
-        )
-        self.client = TestClient(self.app)
-        self.sessions: sessionmaker[Session] = self.app.state.session_factory
-        self.storage = self.app.state.storage
-
-    def submit(self, data: bytes, steps: list[dict], key: str = "key-a") -> str:
-        response = self.client.post(
-            "/jobs",
-            headers={"X-API-Key": key},
-            data={"pipeline": json.dumps({"pipeline": steps})},
-            files={"file": ("in.csv", data, "text/csv")},
-        )
-        assert response.status_code == 202, response.text
-        return response.json()["job_id"]
-
-    def work(self) -> bool:
-        return run_once(self.sessions, self.storage, worker_id="test-worker")
-
-    def drain(self) -> int:
-        count = 0
-        while self.work():
-            count += 1
-        return count
-
-    def job(self, job_id: str, key: str = "key-a") -> dict:
-        return self.client.get(f"/jobs/{job_id}", headers={"X-API-Key": key}).json()
-
-
-@pytest.fixture
-def system(database_url: str, tmp_path: Path, db_session) -> System:
-    sys = System(database_url, tmp_path / "store")
-    yield sys
-    sys.client.close()
 
 
 def csv_bytes(tmp_path: Path, rows=PEOPLE) -> bytes:
