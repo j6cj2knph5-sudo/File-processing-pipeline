@@ -9,6 +9,13 @@ x-app-env: &app-env
   HEARTBEAT_TIMEOUT_SECONDS: ${HEARTBEAT_TIMEOUT_SECONDS:-60}
   STALL_TIMEOUT_SECONDS: ${STALL_TIMEOUT_SECONDS:-120}
   REAPER_INTERVAL_SECONDS: ${REAPER_INTERVAL_SECONDS:-30}
+  WEBHOOK_SECRET: ${WEBHOOK_SECRET:-dev-webhook-secret-change-me}
+  WEBHOOK_TIMEOUT_SECONDS: ${WEBHOOK_TIMEOUT_SECONDS:-5}
+  # Off by default: webhooks must be https and must not reach private addresses.
+  # Set both to true only for a local demo receiver (see scripts/run_webhook.py).
+  WEBHOOK_ALLOW_PRIVATE: ${WEBHOOK_ALLOW_PRIVATE:-false}
+  WEBHOOK_ALLOW_HTTP: ${WEBHOOK_ALLOW_HTTP:-false}
+  PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
 
 services:
   postgres:

@@ -271,20 +271,3 @@ class TestMidChainFailures:
         assert response.json()["error"]["details"] == {"step_index": 1}
         count = db_session.execute(text("SELECT count(*) FROM jobs")).scalar_one()
         assert count == 0
-
-    def test_notify_is_accepted_but_not_yet_implemented(
-        self, system: System, tmp_path: Path
-    ) -> None:
-        """Temporary: notify arrives in T13. Until then the job fails with a clear message."""
-        data = make_csv(tmp_path / "in.csv", PEOPLE).read_bytes()
-        job_id = system.submit(
-            data,
-            [
-                step("validate", expected_type="csv"),
-                step("notify", webhook_url="https://example.com/h"),
-            ],
-        )
-        system.drain()
-        job = system.job(job_id)
-        assert job["status"] == "FAILED"
-        assert "not available" in job["error"]["message"]

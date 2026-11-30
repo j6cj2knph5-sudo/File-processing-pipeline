@@ -172,6 +172,7 @@ def _run_step(
             params=step.params,
             progress=options.monitor,
             should_stop=options.monitor.should_stop,
+            job_id=job_id,
         )
         started = time.monotonic()
         try:
@@ -179,19 +180,22 @@ def _run_step(
         except StepInterruptedError:
             return _interrupted(session_factory, job_id, token, index, options.monitor.reason)
         except PermanentStepError as e:
-            _fail(session_factory, job_id, token, index, ErrorType.PERMANENT, str(e))
+            _give_up(
+                session_factory, job_id, token, index, step, current, ErrorType.PERMANENT, str(e)
+            )
             return None
         except TransientStepError as e:
             _transient(
-                session_factory, job_id, token, index, attempt, max_attempts, str(e), options
-            )
+                session_factory, job_id, token, index, attempt, max_attempts, str(e), options,
+                step, current,
+            )  # fmt: skip
             return None
         except Exception:
             # Treated as transient once, then as permanent (the attempt limit decides).
             log.exception("step.internal_error")
             _transient(
                 session_factory, job_id, token, index, attempt, max_attempts,
-                "internal error", options,
+                "internal error", options, step, current,
             )  # fmt: skip
             return None
 
@@ -288,11 +292,13 @@ def _transient(
     max_attempts: int,
     message: str,
     options: _Settings,
+    step: StepSpec,
+    current: _Current,
 ) -> None:
-    """Retry with backoff while attempts remain; otherwise fail the job."""
+    """Retry with backoff while attempts remain; otherwise give up (see _give_up)."""
     if attempt >= max_attempts:
-        _fail(
-            session_factory, job_id, token, index, ErrorType.TRANSIENT,
+        _give_up(
+            session_factory, job_id, token, index, step, current, ErrorType.TRANSIENT,
             f"gave up after {attempt} attempts: {message}",
         )  # fmt: skip
         return
@@ -337,6 +343,39 @@ def _interrupted(
         session.commit()
     log.info("job.cancelled", at_step=index)
     return None
+
+
+def _give_up(
+    session_factory: sessionmaker[Session],
+    job_id: UUID,
+    token: int,
+    index: int,
+    step: StepSpec,
+    current: _Current,
+    error_type: ErrorType,
+    message: str,
+) -> None:
+    """A step will not succeed. Normally that fails the job; for `notify` it does not.
+
+    The data was processed correctly, so a missing webhook completes the job and leaves the
+    notify step FAILED, visible in the status API (see steps/notify.py).
+    """
+    if step.step != "notify":
+        _fail(session_factory, job_id, token, index, error_type, message)
+        return
+
+    with session_factory() as session:
+        ok = step_repo.fail_step(
+            session, job_id, token, index, error_type=error_type, message=message
+        ) and job_repo.mark_completed(session, job_id, token, current.file_id)
+        if not ok:
+            session.rollback()
+            log.warning("lease.lost", phase="notify_failed")
+            return
+        promote_to_output(session, current.file_id)
+        session.commit()
+    log.warning("step.failed", error_type=error_type.value, message=message)
+    log.info("job.completed", notify_failed=True, output_file_id=str(current.file_id))
 
 
 def _fail(
