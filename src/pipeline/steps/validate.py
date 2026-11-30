@@ -10,7 +10,7 @@ from pipeline.domain.enums import FileType
 from pipeline.domain.errors import PermanentStepError
 from pipeline.domain.pipeline_spec import ValidateParams
 from pipeline.steps.base import CHECKPOINT_EVERY_ROWS, StepContext, StepResult, StepRunner
-from pipeline.steps.io.csv_io import CsvSource
+from pipeline.steps.io.csv_io import CsvSource, check_header
 from pipeline.steps.io.json_io import JsonSource
 from pipeline.storage.local import read_head, sha256_file
 
@@ -45,7 +45,7 @@ class ValidateRunner(StepRunner[ValidateParams]):
 def _scan_csv(ctx: StepContext[ValidateParams]) -> dict[str, Any]:
     with CsvSource(ctx.input_path) as source:
         header = source.header
-        _check_header(header)
+        check_header(header)
 
         row_count = 0
         for row in source.rows():
@@ -85,13 +85,3 @@ def _scan_json(ctx: StepContext[ValidateParams]) -> dict[str, Any]:
         "columns": list(columns),
         "columns_truncated": len(columns) >= MAX_REPORTED_COLUMNS,
     }
-
-
-def _check_header(header: list[str]) -> None:
-    if any(not name.strip() for name in header):
-        raise PermanentStepError("header row contains an empty column name")
-    seen: set[str] = set()
-    for name in header:
-        if name in seen:
-            raise PermanentStepError(f"header row contains a duplicate column name: {name!r}")
-        seen.add(name)

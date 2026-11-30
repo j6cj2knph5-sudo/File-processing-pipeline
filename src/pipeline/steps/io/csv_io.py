@@ -97,6 +97,17 @@ class CsvSource:
             ) from e
 
 
+def check_header(header: list[str]) -> None:
+    """A usable header has no blank and no duplicate column names."""
+    if any(not name.strip() for name in header):
+        raise PermanentStepError("header row contains an empty column name")
+    seen: set[str] = set()
+    for name in header:
+        if name in seen:
+            raise PermanentStepError(f"header row contains a duplicate column name: {name!r}")
+        seen.add(name)
+
+
 def utf8_text_writer(binary: BinaryIO) -> io.TextIOWrapper:
     """Text layer over a binary output. Flush or close it before leaving the AtomicWriter."""
     return io.TextIOWrapper(binary, encoding="utf-8", newline="")
