@@ -110,7 +110,11 @@ def retry_step(session: Session, job_id: UUID, token: int, index: int, message: 
 
 
 def skip_steps_from(session: Session, job_id: UUID, token: int, index: int) -> bool:
-    """PENDING -> SKIPPED for every step at or after `index`. False if the lease was lost."""
+    """PENDING or RUNNING -> SKIPPED for every step at or after `index`.
+
+    RUNNING is included for cancellation, which interrupts the step that is running.
+    False if the lease was lost.
+    """
     if not holds_lease(session, job_id, token):
         return False
     session.execute(
@@ -118,7 +122,7 @@ def skip_steps_from(session: Session, job_id: UUID, token: int, index: int) -> b
         .where(
             JobStep.job_id == job_id,
             JobStep.step_index >= index,
-            JobStep.status == StepStatus.PENDING.value,
+            JobStep.status.in_([StepStatus.PENDING.value, StepStatus.RUNNING.value]),
         )
         .values(status=StepStatus.SKIPPED.value)
         .execution_options(synchronize_session=False)

@@ -57,7 +57,7 @@ on a ~100 MB file is planned for T16.
 
 ## 2. Step Failure Strategy
 
-**Approach chosen:** _Planned (T11)._ Errors are classified:
+**Approach chosen (built in T11):** Errors are classified:
 
 - **Permanent** (bad data, bad params, type mismatch, webhook 4xx): no retry, because the
   result cannot change. Step FAILED with the line/item number, following steps SKIPPED, job
@@ -78,8 +78,22 @@ crashed or failed job continues from the first non-completed step; work inside t
 step is redone from scratch (steps are idempotent; re-running one step on 100 MB takes
 seconds). Resume of a FAILED job is exposed as `POST /jobs/{id}/resume`.
 
-Already built: the error taxonomy (`PermanentStepError`, `TransientStepError`) and
-`StepInterruptedError` (cancel / lease lost / timeout, which is not a failure).
+Built in T11:
+- Backoff: `min(base * 2^(attempt-1), max)` plus jitter of up to one base interval. The
+  retry time is set from the database clock (`now() + delay`), so workers with different
+  clocks agree on it. Defaults: base 2 s, cap 60 s.
+- Attempts: each start increments the step's `attempt`. A step may run `max_attempts` times
+  (default 2 for most steps, 5 for `notify`, or the per-step `retry.max_attempts` override).
+  After that, a transient error fails the job with "gave up after N attempts".
+- Unexpected exceptions are transient until the attempts run out, then permanent.
+- Completed steps are never run again after a retry: the job resumes from the first step that
+  is not COMPLETED (tested).
+- Cancel: a pending job is cancelled at once and its steps are skipped. A running job gets a
+  cancel flag, and the running step stops at its next check. Its output is discarded, the step
+  and the rest are SKIPPED, and the job is CANCELLED.
+- The check for a cancel flag or a lost lease reads the database at most once per second (the
+  step checks it at its checkpoints). Latency is therefore at most one second plus one chunk.
+  T12 moves this check into the heartbeat thread.
 
 ---
 

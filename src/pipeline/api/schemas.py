@@ -53,5 +53,12 @@ class JobStatus(BaseModel):
     started_at: datetime | None
     completed_at: datetime | None
     error: ErrorOut | None
+    cancel_requested: bool = False
     result: ResultOut | None
     steps: list[StepOut]
+
+
+class CancelOut(BaseModel):
+    job_id: UUID
+    status: str
+    cancel_requested: bool

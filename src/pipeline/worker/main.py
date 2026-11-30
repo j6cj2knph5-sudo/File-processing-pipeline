@@ -12,6 +12,7 @@ from pipeline.db.repositories.jobs import claim_next
 from pipeline.db.session import make_engine, make_session_factory
 from pipeline.logging import configure_logging, get_logger
 from pipeline.storage.local import LocalStorage
+from pipeline.worker.backoff import RetryPolicy
 from pipeline.worker.executor import execute_job
 
 log = get_logger(__name__)
@@ -23,7 +24,13 @@ def new_worker_id() -> str:
     return f"{host}-{os.getpid()}-{uuid4().hex[:8]}"
 
 
-def run_once(session_factory: sessionmaker[Session], storage: LocalStorage, worker_id: str) -> bool:
+def run_once(
+    session_factory: sessionmaker[Session],
+    storage: LocalStorage,
+    worker_id: str,
+    policy: RetryPolicy | None = None,
+    cancel_check_interval: float = 1.0,
+) -> bool:
     """Claim and run one job. Returns False when the queue was empty."""
     with session_factory() as session:
         claimed = claim_next(session, worker_id=worker_id)
@@ -31,7 +38,14 @@ def run_once(session_factory: sessionmaker[Session], storage: LocalStorage, work
     if claimed is None:
         return False
     log.info("job.claimed", job_id=str(claimed.id), lease_token=claimed.lease_token)
-    execute_job(claimed.id, claimed.lease_token, session_factory, storage)
+    execute_job(
+        claimed.id,
+        claimed.lease_token,
+        session_factory,
+        storage,
+        policy=policy,
+        cancel_check_interval=cancel_check_interval,
+    )
     return True
 
 
@@ -41,10 +55,11 @@ def run_forever(settings: Settings, stop: threading.Event) -> None:
     session_factory = make_session_factory(engine)
     storage = LocalStorage(settings.storage_root)
     worker_id = new_worker_id()
+    policy = RetryPolicy.from_settings(settings)
     log.info("worker.started", worker_id=worker_id)
     try:
         while not stop.is_set():
-            if not run_once(session_factory, storage, worker_id):
+            if not run_once(session_factory, storage, worker_id, policy):
                 stop.wait(settings.worker_poll_interval_seconds)
     finally:
         engine.dispose()
