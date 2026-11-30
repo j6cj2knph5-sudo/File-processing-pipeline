@@ -1,4 +1,4 @@
-.PHONY: install lint fmt test-unit test-integration db-up db-down db-reset
+.PHONY: install lint fmt test-unit test-integration migrate db-up db-down db-reset
 
 install:            ## create .venv and install locked dependencies
 	uv sync
@@ -14,6 +14,9 @@ test-unit:          ## no Docker needed
 
 test-integration:   ## needs Postgres: `make db-up` first
 	uv run pytest tests/integration
+
+migrate:            ## apply database migrations (needs Postgres up)
+	uv run alembic upgrade head
 
 db-up:              ## start Postgres and wait until healthy
 	docker compose up -d --wait postgres

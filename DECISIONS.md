@@ -142,14 +142,42 @@ refused (known gap: DNS rebinding between check and connect).
 
 ## Queue and Concurrency
 
-_Planned (T7, T12)._ The queue is the `jobs` table in Postgres, claimed with
-`SELECT ... FOR UPDATE SKIP LOCKED` (pull model, no dispatcher). Creating the job row and
-enqueueing it is one transaction, so there is no dual-write problem. Every claim increments
-`lease_token`, and every worker write is conditional on `lease_token = mine`, so a worker that
-was presumed dead cannot overwrite newer state (fencing). A `reaper` recovers jobs whose
-heartbeat went stale and gives up after `max_recoveries` (poison-pill protection). Alternatives
-considered: SQS/RabbitMQ (another moving part and a dual-write problem), Redis (not durable by
-default), an in-process queue (lost on restart).
+**Approach chosen:** the queue is the `jobs` table in Postgres (pull model, no dispatcher). A
+worker takes the oldest claimable job with one statement:
+`SELECT ... FOR UPDATE SKIP LOCKED` inside a CTE, then `UPDATE` it to PROCESSING and increment
+`lease_token`. Creating a job and its steps is one transaction, so there is no dual-write
+problem: the job is either fully queued or not at all.
+
+**Fencing:** every write a worker makes includes `lease_token = mine` and the expected current
+status. If zero rows change, the worker no longer holds the lease and its write is refused. A
+stale worker therefore cannot overwrite the state written by the worker that took over.
+
+**Two different "no" answers:** a fenced write returns `False` when the lease was lost (the
+worker must stop). If the lease is still held but the step is in the wrong state, it raises
+`InvalidTransitionError`. This is a bug in the caller, and it must not look like a lost lease.
+
+**Why not SQS, RabbitMQ or Redis:** SQS and RabbitMQ would add a second store, and the job
+record and the queue message could disagree (the dual-write problem). Redis is not durable by
+default. Postgres already holds the state, and `SKIP LOCKED` gives a correct, contention-free
+queue with no extra service.
+
+**Schema notes:** enums are `VARCHAR` with `CHECK` constraints, not native Postgres enums (a new
+value then needs no `ALTER TYPE` migration). Pipelines are stored as `JSONB` (indexable,
+compact) rather than `JSON`. Timestamps are `timestamptz`. Partial indexes serve the two hot
+queries: the claim (`PENDING` by `available_at`, `created_at`) and the reaper
+(`PROCESSING` by `heartbeat_at`).
+
+**Measured:**
+- Test checkpoint: 200 jobs, 8 threads, every job claimed exactly once; some workers got no
+  work, so sharing across workers is asserted too.
+- Stress (not in the suite): 2000 jobs, 16 workers, 0 duplicates, each worker took between
+  118 and 144 jobs, 1.4 s in total.
+- A claim does not wait for a row locked by another worker: it takes the next job
+  (tested with a deliberately held lock).
+
+**Known limits (for T11 and T12):** the claim orders by `created_at`, not by priority; the
+reaper, heartbeat and resume are not written yet; `available_at` uses the database clock, so
+all workers must agree on it (they do: one Postgres).
 
 ## Validation and Security
 
