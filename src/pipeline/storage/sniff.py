@@ -54,14 +54,32 @@ def detect_csv_delimiter(head: bytes) -> str | None:
     if len(head) >= SNIFF_BYTES and "\n" in text:
         text = text[: text.rindex("\n") + 1]  # drop the last, probably cut-off, line
 
+    lines = text.splitlines()
+    first_line = lines[0] if lines else ""
+    delimiter = _sniff_delimiter(text) or _header_delimiter(first_line)
+    if delimiter is None:
+        return None
+
+    header_fields = next(csv.reader([first_line], delimiter=delimiter), [])
+    return delimiter if len(header_fields) >= 2 else None
+
+
+def _sniff_delimiter(text: str) -> str | None:
     try:
-        delimiter = csv.Sniffer().sniff(text, delimiters=CSV_DELIMITERS).delimiter
+        return csv.Sniffer().sniff(text, delimiters=CSV_DELIMITERS).delimiter
     except csv.Error:
         return None
 
-    first_line = text.splitlines()[0] if text.splitlines() else ""
-    header_fields = next(csv.reader([first_line], delimiter=delimiter), [])
-    return delimiter if len(header_fields) >= 2 else None
+
+def _header_delimiter(first_line: str) -> str | None:
+    """Fallback for ragged files: the candidate delimiter that splits the header line the most.
+
+    Rows with the wrong number of fields are a validation problem, not a type problem, so the
+    file must still be recognised as CSV here; the validate step then reports the line.
+    """
+    counts = {d: first_line.count(d) for d in CSV_DELIMITERS}
+    best = max(counts, key=lambda d: counts[d])
+    return best if counts[best] > 0 else None
 
 
 def extension_matches(filename: str, file_type: FileType) -> bool:
