@@ -1,10 +1,18 @@
+import errno
 import hashlib
 import os
 from pathlib import Path
 
 import pytest
 
-from pipeline.storage.local import LocalStorage, iter_chunks, read_head, sha256_file
+from pipeline.storage.local import (
+    LocalStorage,
+    check_integrity,
+    is_disk_full,
+    iter_chunks,
+    read_head,
+    sha256_file,
+)
 
 
 @pytest.fixture
@@ -118,3 +126,54 @@ class TestStreaming:
         path.write_bytes(b"0123456789")
         assert read_head(path, 4) == b"0123"
         assert read_head(path, 100) == b"0123456789"
+
+
+class TestIsDiskFull:
+    @pytest.mark.parametrize("code", [errno.ENOSPC, errno.EDQUOT])
+    def test_no_space_and_quota_errors_are_disk_full(self, code: int) -> None:
+        assert is_disk_full(OSError(code, os.strerror(code)))
+
+    @pytest.mark.parametrize(
+        "exc",
+        [
+            OSError(errno.EACCES, "permission denied"),
+            FileNotFoundError(errno.ENOENT, "missing"),
+            OSError("no errno"),
+            RuntimeError("not an OSError"),
+        ],
+    )
+    def test_other_errors_are_not(self, exc: BaseException) -> None:
+        assert not is_disk_full(exc)
+
+
+class TestCheckIntegrity:
+    DATA = b"name,email\nann,a@x.com\n"
+
+    def recorded(self, storage: LocalStorage) -> tuple[Path, int, str]:
+        path = write(storage, "jobs/a/input/x.csv", self.DATA)
+        return path, len(self.DATA), hashlib.sha256(self.DATA).hexdigest()
+
+    def test_unchanged_file_passes(self, storage: LocalStorage) -> None:
+        assert check_integrity(*self.recorded(storage)) is None
+
+    def test_missing_file(self, storage: LocalStorage) -> None:
+        path, size, digest = self.recorded(storage)
+        path.unlink()
+        assert check_integrity(path, size, digest) == "input file is missing"
+
+    def test_changed_size_is_found_without_hashing(
+        self, storage: LocalStorage, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        path, size, digest = self.recorded(storage)
+        path.write_bytes(self.DATA + b"bob,b@x.com\n")
+        monkeypatch.setattr(
+            "pipeline.storage.local.sha256_file", lambda _p: pytest.fail("hashed the file")
+        )
+        assert check_integrity(path, size, digest) == (
+            f"input file was modified (size {size + 12}, expected {size})"
+        )
+
+    def test_same_size_different_bytes(self, storage: LocalStorage) -> None:
+        path, size, digest = self.recorded(storage)
+        path.write_bytes(self.DATA.replace(b"ann", b"bob"))
+        assert check_integrity(path, size, digest) == "input file was modified (sha256 mismatch)"

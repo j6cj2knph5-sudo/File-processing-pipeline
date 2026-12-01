@@ -102,6 +102,8 @@ curl -s -X POST -H "X-API-Key: dev-key" localhost:8000/jobs/<job_id>/resume
 ```
 
 Errors always have the same shape: `{"error": {"code": "...", "message": "...", "details": {...}}}`.
+Submitting can fail with 401 (key), 413 (over 100 MB), 415 (not CSV, JSON, gzip or zip), 422 (bad
+or incompatible pipeline), 409 (idempotency key reused) or 507 (no disk space left to store the file).
 
 ## Processing steps implemented
 
@@ -305,6 +307,9 @@ flowchart LR
 | Two workers, one job | `SKIP LOCKED` claim plus lease-token fencing. | [Queue](DECISIONS.md#architectural-decisions) |
 | Partial files | Outputs are written to a temp file, synced and renamed. A reader sees no file or a complete file. | [DECISIONS §1](DECISIONS.md#1-large-file-handling) |
 | Duplicate requests | `Idempotency-Key`: the same request returns the same job, a different request with the same key gets 409. | [Known limits](DECISIONS.md#known-limits) |
+| Disk full | A step that hits `ENOSPC` is retried as transient with the message "disk full"; an upload gets 507. The temp file is removed either way. | [DECISIONS §2](DECISIONS.md#2-step-failure-strategy) |
+| Postgres unavailable | The worker loop logs the error and retries with a growing wait (1 s to 30 s) instead of exiting. A job that was running is requeued by the reaper once the database is back. | [Recovery](DECISIONS.md#architectural-decisions) |
+| A stored file deleted or changed | Before each step, the input's size and SHA-256 are checked against its database row. A mismatch fails the step as permanent: "input file is missing" or "input file was modified". | [DECISIONS §2](DECISIONS.md#2-step-failure-strategy) |
 | Disk filling up | The cleaner removes a finished job's files after `RETENTION_HOURS`, and orphans after `ORPHAN_GRACE_HOURS`. It never touches an active job. | [DECISIONS §3](DECISIONS.md#3-file-cleanup-strategy) |
 | Webhook down | Retried; a webhook that cannot be delivered does not fail the job. Signed, deduplicated by `event_id`, SSRF-checked. | [Webhooks](DECISIONS.md#architectural-decisions) |
 | Progress | Bytes consumed per step, written at most every 2 s, fenced by the lease token. | [DECISIONS §4](DECISIONS.md#4-progress-tracking) |

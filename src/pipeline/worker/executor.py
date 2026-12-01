@@ -7,8 +7,9 @@ removes the output of the step it was running; the worker that took over decides
 
 Failures:
   permanent (bad data, bad params)  -> step FAILED, later steps SKIPPED, job FAILED
-  transient (or unexpected)         -> step back to PENDING, job back to the queue after a backoff,
+  transient (unexpected, disk full) -> step back to PENDING, job back to the queue after a backoff,
                                        until the step's attempts run out; then as permanent
+  input file missing or modified    -> permanent (size and sha256 are checked before each step)
   cancel requested                  -> running step and later steps SKIPPED, job CANCELLED
 
 A job that was partly run before resumes from the first step that is not COMPLETED, using the
@@ -41,7 +42,7 @@ from pipeline.steps.base import StepContext, StepResult
 from pipeline.steps.chain import check_step
 from pipeline.steps.registry import get_runner, runner_class
 from pipeline.storage import paths
-from pipeline.storage.local import LocalStorage
+from pipeline.storage.local import LocalStorage, check_integrity, is_disk_full
 from pipeline.worker.backoff import RetryPolicy
 from pipeline.worker.monitor import REASON_CANCEL, REASON_TIMEOUT, LeaseMonitor
 from pipeline.worker.progress import CompositeProgress, StepProgress
@@ -57,6 +58,8 @@ class _Current:
     file_id: UUID
     path: Path
     file_type: FileType
+    size: int  # as recorded in `files`; checked before the step reads the file
+    sha256: str
 
 
 @dataclass(frozen=True)
@@ -138,6 +141,8 @@ def _file_state(session: Session, file_id: UUID, storage: LocalStorage) -> _Curr
         file_id=row.id,
         path=storage.resolve(row.storage_path),
         file_type=FileType.from_mime(row.content_type),
+        size=row.size,
+        sha256=row.sha256,
     )
 
 
@@ -164,6 +169,12 @@ def _run_step(
             check_step(index, current.file_type, step)
         except IncompatibleStepError as e:
             _fail(session_factory, job_id, token, index, ErrorType.PERMANENT, e.message)
+            return None
+
+        # The bytes must be the ones recorded when the file was written. Retrying cannot bring
+        # back a deleted or altered file, so a mismatch is permanent.
+        if (problem := check_integrity(current.path, current.size, current.sha256)) is not None:
+            _fail(session_factory, job_id, token, index, ErrorType.PERMANENT, problem)
             return None
 
         try:
@@ -218,12 +229,18 @@ def _run_step(
                 step, current,
             )  # fmt: skip
             return None
-        except Exception:
-            # Treated as transient once, then as permanent (the attempt limit decides).
-            log.exception("step.internal_error")
+        except Exception as e:
+            # Treated as transient, until the attempt limit turns it into a failure. A full disk
+            # gets its own message: space may be freed (the cleaner runs), so a retry can work.
+            if is_disk_full(e):
+                log.warning("step.disk_full", error=str(e))
+                message = "disk full"
+            else:
+                log.exception("step.internal_error")
+                message = "internal error"
             _transient(
                 session_factory, job_id, token, index, attempt, max_attempts,
-                "internal error", options, step, current,
+                message, options, step, current,
             )  # fmt: skip
             return None
 
@@ -308,6 +325,8 @@ def _commit_step(
         file_id=output_id,  # type: ignore[arg-type]
         path=storage.resolve(output_rel),
         file_type=result.output_type or current.file_type,
+        size=result.output.size,
+        sha256=result.output.sha256,
     )
 
 

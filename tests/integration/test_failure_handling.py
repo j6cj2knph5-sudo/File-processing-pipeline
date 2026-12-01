@@ -1,5 +1,6 @@
 """Retries with backoff, attempt limits, cancellation, and skipping after failures."""
 
+import errno
 import time
 from pathlib import Path
 
@@ -268,3 +269,123 @@ class TestCancel:
         job_id = system.submit(csv_bytes(tmp_path), [VALIDATE])
         assert self.cancel(system, job_id, key="key-b").status_code == 404
         assert system.job(job_id)["status"] == "PENDING"
+
+
+class TestDiskFull:
+    def test_disk_full_is_retried_with_a_clear_message(
+        self, system: System, db_session: Session, tmp_path: Path, monkeypatch
+    ) -> None:
+        full = [OSError(errno.ENOSPC, "No space left on device") for _ in range(2)]
+        runner_that_fails(monkeypatch, "transform", full)
+        job_id = system.submit(csv_bytes(tmp_path), [VALIDATE, TRANSFORM])
+
+        system.work()
+        status, in_future, _ = job_state(db_session, job_id)
+        assert (status, in_future) == ("PENDING", True)
+        step = steps_of(db_session, job_id)[1]
+        assert (step.status, step.error_type, step.error_message) == (
+            "PENDING",
+            "TRANSIENT",
+            "disk full",
+        )
+
+        make_due(db_session, job_id)
+        system.drain()
+        assert job_state(db_session, job_id).status == "FAILED"
+        assert (
+            steps_of(db_session, job_id)[1].error_message == "gave up after 2 attempts: disk full"
+        )
+
+    def test_space_freed_before_the_retry_lets_the_job_finish(
+        self, system: System, db_session: Session, tmp_path: Path, monkeypatch
+    ) -> None:
+        runner_that_fails(monkeypatch, "transform", [OSError(errno.ENOSPC, "No space")])
+        job_id = system.submit(csv_bytes(tmp_path), [VALIDATE, TRANSFORM])
+        system.work()
+        make_due(db_session, job_id)
+        system.drain()
+        assert job_state(db_session, job_id).status == "COMPLETED"
+
+
+def stored_path(system: System, db_session: Session, file_id) -> Path:
+    db_session.expire_all()
+    relative = db_session.execute(
+        text("SELECT storage_path FROM file_references WHERE id = :id"), {"id": file_id}
+    ).scalar_one()
+    return system.storage.resolve(relative)
+
+
+def input_path(system: System, db_session: Session, job_id: str) -> Path:
+    file_id = db_session.execute(
+        text("SELECT input_file_id FROM jobs WHERE id = :id"), {"id": job_id}
+    ).scalar_one()
+    return stored_path(system, db_session, file_id)
+
+
+class TestChangedFiles:
+    """A step's input must be the bytes recorded when it was written (size and sha256)."""
+
+    def assert_failed_at_first_step(self, db_session: Session, job_id: str, message: str) -> None:
+        assert job_state(db_session, job_id).status == "FAILED"
+        steps = steps_of(db_session, job_id)
+        assert (steps[0].status, steps[0].error_type, steps[0].error_message) == (
+            "FAILED",
+            "PERMANENT",
+            message,
+        )
+        assert [s.status for s in steps[1:]] == ["SKIPPED"]
+
+    def test_missing_input_fails_without_retry(
+        self, system: System, db_session: Session, tmp_path: Path
+    ) -> None:
+        job_id = system.submit(csv_bytes(tmp_path), [VALIDATE, TRANSFORM])
+        input_path(system, db_session, job_id).unlink()
+        system.drain()
+        self.assert_failed_at_first_step(db_session, job_id, "input file is missing")
+
+    def test_input_with_a_different_size_fails(
+        self, system: System, db_session: Session, tmp_path: Path
+    ) -> None:
+        data = csv_bytes(tmp_path)
+        job_id = system.submit(data, [VALIDATE, TRANSFORM])
+        with input_path(system, db_session, job_id).open("ab") as f:
+            f.write(b"eve,e@x.com,40\n")
+        system.drain()
+        self.assert_failed_at_first_step(
+            db_session,
+            job_id,
+            f"input file was modified (size {len(data) + 15}, expected {len(data)})",
+        )
+
+    def test_input_with_the_same_size_but_other_bytes_fails(
+        self, system: System, db_session: Session, tmp_path: Path
+    ) -> None:
+        data = csv_bytes(tmp_path)
+        job_id = system.submit(data, [VALIDATE, TRANSFORM])
+        input_path(system, db_session, job_id).write_bytes(data.replace(b"bob", b"BOB"))
+        system.drain()
+        self.assert_failed_at_first_step(
+            db_session, job_id, "input file was modified (sha256 mismatch)"
+        )
+
+    def test_intermediate_file_changed_before_a_retry_fails(
+        self, system: System, db_session: Session, tmp_path: Path, monkeypatch
+    ) -> None:
+        convert = {"step": "convert", "params": {"output_format": "json"}}
+        runner_that_fails(monkeypatch, "convert", [TransientStepError("blip")])
+        job_id = system.submit(csv_bytes(tmp_path), [TRANSFORM, convert])
+        system.work()  # transform COMPLETED, convert waits for a retry
+
+        output_id = db_session.execute(
+            text("SELECT output_file_id FROM job_steps WHERE job_id = :id AND step_index = 0"),
+            {"id": job_id},
+        ).scalar_one()
+        stored_path(system, db_session, output_id).write_bytes(b"name\ntampered\n")
+        make_due(db_session, job_id)
+        system.drain()
+
+        assert job_state(db_session, job_id).status == "FAILED"
+        steps = steps_of(db_session, job_id)
+        assert steps[0].status == "COMPLETED"
+        assert (steps[1].status, steps[1].error_type) == ("FAILED", "PERMANENT")
+        assert steps[1].error_message.startswith("input file was modified")

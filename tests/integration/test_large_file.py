@@ -16,6 +16,7 @@ from sqlalchemy import text
 from pipeline.db.repositories.files import create_file
 from pipeline.db.repositories.jobs import StepDraft, create_job
 from pipeline.domain.enums import FileKind
+from pipeline.storage.local import sha256_file
 from pipeline.worker.main import run_once
 from pipeline_system import System
 
@@ -61,7 +62,7 @@ def test_100mb_csv_through_four_steps_stays_within_the_memory_bound(system: Syst
             original_filename="big.csv",
             size=size,
             content_type="text/csv",
-            sha256="0" * 64,
+            sha256=sha256_file(path),  # the worker checks it before each step
         )
         job = create_job(session, api_key_id="large", input_file_id=file_row.id, steps=steps,
                          max_recoveries=3)  # fmt: skip

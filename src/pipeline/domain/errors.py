@@ -91,3 +91,8 @@ class PayloadTooLargeError(ApiError):
 class UnsupportedMediaTypeError(ApiError):
     status_code = 415
     code = "unsupported_media_type"
+
+
+class InsufficientStorageError(ApiError):
+    status_code = 507
+    code = "insufficient_storage"

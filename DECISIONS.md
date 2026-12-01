@@ -20,11 +20,13 @@ types and hides the line number of a bad row.
 ## 2. Step Failure Strategy
 
 **Approach chosen:** classify errors.
-- **Permanent** (bad data, bad params, type mismatch, webhook 4xx): no retry. Step `FAILED` with the
-  line number, later steps `SKIPPED`, job `FAILED`.
-- **Transient** (network, timeouts, webhook 5xx/408/429, unexpected exceptions): retried with
-  exponential backoff and jitter, up to `max_attempts` (2 by default, 5 for `notify`, overridable
-  per step). The worker doesn't sleep: the job returns to the queue with `available_at = now() + delay`.
+- **Permanent** (bad data, bad params, type mismatch, webhook 4xx, an input file that is missing
+  or whose size/sha256 no longer match its database row): no retry. Step `FAILED` with the line
+  number, later steps `SKIPPED`, job `FAILED`.
+- **Transient** (network, timeouts, webhook 5xx/408/429, disk full (`ENOSPC`), unexpected
+  exceptions): retried with exponential backoff and jitter, up to `max_attempts` (2 by default,
+  5 for `notify`, overridable per step). The worker doesn't sleep: the job returns to the queue
+  with `available_at = now() + delay`.
 - **Exception:** a failed `notify` leaves the job `COMPLETED`; only the notify step is `FAILED`.
 
 **Why:** retry only where it can change the result. Storing the retry time in the database frees
@@ -97,8 +99,10 @@ abuse, not wrong results. I spent the time on recovery and failure handling inst
 conditional on it, so a stale worker can't overwrite a new owner. A heartbeat thread renews the
 lease every 10 s. A separate `reaper` returns jobs with a heartbeat older than 60 s to `PENDING`,
 keeping completed steps. After 3 recoveries the job fails, so a file that crashes every worker
-can't loop forever. *Rejected:* no token (zombie workers), a lock service (heavy dependency),
-self-recovery on startup (a dead worker never comes back).
+can't loop forever. If Postgres is unreachable, the worker loop logs the error and waits
+(1 s doubling to 30 s) instead of exiting; the reaper requeues the job it was running.
+*Rejected:* no token (zombie workers), a lock service (heavy dependency), self-recovery on startup
+(a dead worker never comes back).
 
 **Webhook delivery.** One signed (HMAC) event per job with a stable `event_id`, so the receiver can
 drop duplicates. Delivery is at-least-once; exactly-once isn't possible over HTTP. https only, and
@@ -117,7 +121,8 @@ private/loopback/metadata addresses are refused (SSRF).
 
 ## Known Limits
 
-- A worker crash uses up one of the step's attempts. A full disk isn't classified explicitly.
+- A worker crash uses up one of the step's attempts.
+- Checking each step's input (size + sha256) costs one extra read of the file per step.
 - Recovery takes up to the heartbeat timeout (60 s).
 - Local disk instead of object storage; static API keys instead of real auth.
 - `Idempotency-Key` is checked after the file is uploaded (the file hash is part of the request
