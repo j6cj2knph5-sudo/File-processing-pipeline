@@ -362,6 +362,34 @@ process finds `PROCESSING` jobs whose heartbeat is older than `HEARTBEAT_TIMEOUT
 - Recovery is only as fast as the timeout: a 60 s default means up to a minute without progress
   for the client.
 
+## Progress Tracking (T15)
+
+**Approach chosen:** each step reports how many input bytes it has consumed, and the worker turns
+that into a percentage of the step's input size. The percentage is written to the step's row
+while the step runs. A job's overall progress is the completed steps, plus the running step's
+share, divided by the number of steps.
+
+**Granularity:** steps report at their checkpoints (every 1000 rows, or every 16 chunks of 1 MiB).
+The writer is throttled to one write per `PROGRESS_MIN_INTERVAL_SECONDS` (2 by default), and it
+writes only when the value changes. A running step is never shown as 100%: that value is written
+only when the step completes.
+
+**Trade-offs:**
+- **Overhead, measured:** a two-step job on a 44 MB file (5.7 s of work) made 4 progress writes.
+  That is roughly one write per 2 s of step time, one small single-row update each. Nothing else
+  is added to the processing path.
+- **Fenced:** the write only applies while the job is PROCESSING with this worker's lease token.
+  A stale worker's progress write is refused (tested).
+- **Not durable:** a lost update only means the client sees an older percentage until the job is
+  recovered or completed. Progress is not part of the job's state, so nothing depends on it.
+- **Short steps show no progress:** a step that finishes within the write interval may never write
+  a value before it completes; it then goes straight to 100%. Long steps are unaffected.
+- **Multi-pass steps** (JSON to CSV reads the input twice) report the first pass as half of their
+  progress, so the bar does not jump back.
+
+**Live (containers, 44 MB, 3 steps):** the overall share moved 0 -> 33 -> 48 -> 63 -> 67 -> 75 -> 84
+-> 93 -> 100% as the steps ran, and the step's own share moved from 0% to 100% within each step.
+
 ## Validation and Security
 
 **Upload API (T8, built):**
