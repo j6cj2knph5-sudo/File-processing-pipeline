@@ -300,13 +300,13 @@ flowchart LR
 | Concern | Mechanism | Details |
 |---|---|---|
 | Files up to 100 MB | Everything is streamed: upload in 1 MiB chunks, rows read and written one at a time. Measured peak: 2.9 MB of Python memory for a 107 MB file through four steps. | [DECISIONS §1](DECISIONS.md#1-large-file-handling) |
-| A step fails | Permanent errors (bad data) fail the job at once. Transient errors (network, disk) are retried with exponential backoff and jitter. Completed steps are never run again. | [DECISIONS §2](DECISIONS.md#2-step-failure-strategy) |
-| A worker dies or hangs | Its heartbeat stops; the reaper requeues the job; the next worker resumes from the first unfinished step. The dead worker's late writes are refused by the lease token. | [Recovery](DECISIONS.md#recovery-t12) |
-| Two workers, one job | `SKIP LOCKED` claim plus lease-token fencing. | [Queue and Concurrency](DECISIONS.md#queue-and-concurrency) |
+| A step fails | Permanent errors (bad data) fail the job at once. Transient errors (network, timeouts) and unexpected ones are retried with exponential backoff and jitter. Completed steps are never run again. | [DECISIONS §2](DECISIONS.md#2-step-failure-strategy) |
+| A worker dies or hangs | Its heartbeat stops; the reaper requeues the job; the next worker resumes from the first unfinished step. The dead worker's late writes are refused by the lease token. | [Recovery](DECISIONS.md#b-job-ownership-and-recovery-lease-fencing-token-heartbeat-reaper) |
+| Two workers, one job | `SKIP LOCKED` claim plus lease-token fencing. | [Queue](DECISIONS.md#a-postgresql-as-the-queue-and-the-single-source-of-truth) |
 | Partial files | Outputs are written to a temp file, synced and renamed. A reader sees no file or a complete file. | [DECISIONS §1](DECISIONS.md#1-large-file-handling) |
-| Duplicate requests | `Idempotency-Key`: the same request returns the same job, a different request with the same key gets 409. | [Validation and Security](DECISIONS.md#validation-and-security) |
+| Duplicate requests | `Idempotency-Key`: the same request returns the same job, a different request with the same key gets 409. | [Validation and security](DECISIONS.md#d-validation-and-security) |
 | Disk filling up | The cleaner removes a finished job's files after `RETENTION_HOURS`, and orphans after `ORPHAN_GRACE_HOURS`. It never touches an active job. | [DECISIONS §3](DECISIONS.md#3-file-cleanup-strategy) |
-| Webhook down | Retried; a webhook that cannot be delivered does not fail the job. Signed, deduplicated by `event_id`, SSRF-checked. | [Webhook Reliability](DECISIONS.md#webhook-reliability-t13) |
+| Webhook down | Retried; a webhook that cannot be delivered does not fail the job. Signed, deduplicated by `event_id`, SSRF-checked. | [Webhooks](DECISIONS.md#c-webhook-delivery-notify) |
 | Progress | Bytes consumed per step, written at most every 2 s, fenced by the lease token. | [DECISIONS §4](DECISIONS.md#4-progress-tracking) |
 
 ### Where files live
