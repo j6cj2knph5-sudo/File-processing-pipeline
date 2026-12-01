@@ -99,7 +99,7 @@ Built in T11:
 
 ## 3. File Cleanup Strategy
 
-**Approach chosen:** _Planned (T14)._ A separate `cleaner` service, the only component that
+**Approach chosen (built in T14):** A separate `cleaner` service, the only component that
 deletes files, driven by database state plus file age so that every run is idempotent and a
 crash at any point is repaired by the next run.
 
@@ -115,8 +115,33 @@ crash at any point is repaired by the next run.
   same transaction that reopens the job. Deleting the file happens before marking the row
   deleted, so a crash in between is repaired on the next run.
 
-Already built: `LocalStorage.walk_files` and `remove_empty_dirs` (with a minimum-age check so a
-directory a writer just created is never removed).
+Built in T14:
+- **Deadline:** set by the cleaner once a job is final: `completed_at + RETENTION_HOURS` (24 by
+  default), on every file of the job. The plan said "on the terminal transition"; setting it
+  from the cleaner gives the same result and keeps each terminal path simpler. Active jobs never
+  have a deadline.
+- **Per-job work under the job's row lock** (`FOR UPDATE SKIP LOCKED`). Only jobs in a final state
+  are touched. Resume takes the same lock, so a job cannot be reopened while its files are being
+  removed. A job that is skipped because it is locked is retried on the next pass.
+- **Disk first, then the database:** a file is deleted, then marked deleted in the same
+  transaction. A crash in between is repaired by the next run (a missing file is not an error).
+- **Orphans:** files on disk that no row refers to, older than `ORPHAN_GRACE_HOURS` (2). The grace
+  period is longer than the longest job, so a file that is still being written is never removed.
+  Empty directories older than the grace period are removed too.
+- **Downloads after deletion:** 410 Gone. The job record stays, so its status and history remain.
+
+**Measured (containers):** a finished job's files were stamped with `completed_at + 24 h`, and
+its download worked. After the deadline passed (moved into the past for the demo), the cleaner
+removed its 3 files and a planted 3-hour-old orphan in one pass. The download then returned
+410, and the job stayed `COMPLETED`. The test suite checks that a running job and a job that
+was resumed keep their files even when a deadline is in the past.
+
+**Known limits:**
+- Each pass scans every final job that still has files. That is fine at this scale, but a large
+  deployment needs an index on the deadline or a batch cursor.
+- The orphan check makes one database query per file on disk.
+- The deadline is set on the first pass after a job is final, so a file can live up to one
+  cleaner interval (5 minutes by default) longer than `RETENTION_HOURS`.
 
 ---
 
