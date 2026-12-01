@@ -46,4 +46,4 @@ db-reset:           ## destroy the database volume (data loss!)
 	docker compose down -v
 
 sample-data:        ## write sample inputs (good and broken) into ./samples
-	uv run python scripts/generate_sample_data.py --out samples
+	python3 scripts/generate_sample_data.py --out samples  # standard library only, no uv needed
