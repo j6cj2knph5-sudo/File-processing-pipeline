@@ -344,11 +344,6 @@ step from outside the package to prove it.
 ```bash
 make sample-data                       # writes samples/: good files and broken ones
 uv run python scripts/run_chains.py    # six example pipelines, results printed in the terminal
-uv run python scripts/run_cancel.py    # cancel while pending, and while running
-uv run python scripts/run_progress.py  # live progress of a large job
-uv run python scripts/run_cleanup.py   # retention: files removed, download returns 410
-uv run python scripts/run_webhook.py --url http://host.docker.internal:9000/hook
-                                       # a real receiver; see the script for the demo-only flags
 ```
 
 The broken samples show the failure paths: `broken_ragged.csv` (wrong number of fields, reported with the
@@ -394,8 +389,8 @@ All settings are environment variables (see `.env.example`). The defaults are sa
 - **Logs:** JSON, one event per line, each with `job_id`, `step_index` and `lease_token` where relevant.
   Follow them with `make logs`.
 - **Health:** `GET /healthz` checks the database.
-- **Recovery:** a worker that dies is detected by its silent heartbeat, and its job is requeued. The
-  demo in the scripts' docstrings kills a worker mid-run to show this.
+- **Recovery:** a worker that dies is detected by its silent heartbeat, and its job is requeued.
+  `tests/integration/test_recovery.py` kills a worker mid-step to show this.
 
 ## Project layout
 

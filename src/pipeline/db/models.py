@@ -1,6 +1,6 @@
 """ORM models. Enums are stored as VARCHAR with a CHECK constraint, never as native Postgres enums.
 
-Every timestamp is `timestamptz` (UTC). The tables implement the data model in PLAN_pipe.md §3.
+Every timestamp is `timestamptz` (UTC). The tables implement the data model described in the README.
 """
 
 import uuid

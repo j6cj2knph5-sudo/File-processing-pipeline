@@ -1,5 +1,5 @@
-# Services are added as the code for them lands (see TASKS.md):
-#   T7 postgres · T8 migrate + api · T9 worker · T12 reaper · T14 cleaner · T16 tests profile
+# Services: postgres, migrate (runs once), api, worker, reaper, cleaner; `tests` runs only with
+# the `test` profile (`make test`).
 x-app-env: &app-env
   DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-pipeline}:${POSTGRES_PASSWORD:-pipeline}@postgres:5432/${POSTGRES_DB:-pipeline}
   STORAGE_ROOT: /data
@@ -12,7 +12,7 @@ x-app-env: &app-env
   WEBHOOK_SECRET: ${WEBHOOK_SECRET:-dev-webhook-secret-change-me}
   WEBHOOK_TIMEOUT_SECONDS: ${WEBHOOK_TIMEOUT_SECONDS:-5}
   # Off by default: webhooks must be https and must not reach private addresses.
-  # Set both to true only for a local demo receiver (see scripts/run_webhook.py).
+  # Set both to true only for a local test receiver.
   WEBHOOK_ALLOW_PRIVATE: ${WEBHOOK_ALLOW_PRIVATE:-false}
   WEBHOOK_ALLOW_HTTP: ${WEBHOOK_ALLOW_HTTP:-false}
   PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}

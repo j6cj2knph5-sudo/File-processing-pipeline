@@ -1,4 +1,4 @@
-"""T16: a ~100 MB file through every data step, with Python memory checked against a bound.
+"""A ~100 MB file through every data step, with Python memory checked against a bound.
 
 Marked `slow`: excluded by `make test-fast`. The file is written to disk in pieces, and the job is
 created directly in the database (not through the upload endpoint, which would hold the whole body

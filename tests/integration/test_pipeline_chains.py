@@ -1,4 +1,4 @@
-"""T10: every step type chained through the real API and worker.
+"""Every step type chained through the real API and worker.
 
 Each test uploads a real file, runs the whole pipeline, and checks the final bytes against a
 value computed independently of the pipeline code.

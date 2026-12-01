@@ -1,4 +1,4 @@
-"""T0 smoke test: the Postgres from docker-compose is reachable and is version 16."""
+"""Smoke test: the Postgres from docker-compose is reachable and is version 16."""
 
 import os
 

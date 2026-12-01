@@ -1,4 +1,4 @@
-"""T11: retries with backoff, attempt limits, cancellation, and skipping after failures."""
+"""Retries with backoff, attempt limits, cancellation, and skipping after failures."""
 
 import time
 from pathlib import Path

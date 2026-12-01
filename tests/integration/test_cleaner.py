@@ -1,4 +1,4 @@
-"""T14: retention, expiry, deletion, orphans. Deleting is the riskiest operation in the system,
+"""Retention, expiry, deletion, orphans. Deleting is the riskiest operation in the system,
 so these tests check first what must NOT be deleted."""
 
 import os

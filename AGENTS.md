@@ -22,7 +22,7 @@ the job queue), Docker Compose. Services: `api`, `worker`, `reaper`, `cleaner`, 
 | Start the stack | `make up` (API on :8000, key `dev-key`) | Docker |
 | Stop the stack | `make down` (keeps volumes) | — |
 | New migration | `uv run alembic revision --autogenerate -m "…"`, then read and fix it | Postgres |
-| Demos | `uv run python scripts/run_chains.py` (and the other `scripts/run_*.py`) | running stack |
+| Demo | `uv run python scripts/run_chains.py` (six pipelines, results printed) | running stack |
 
 Before reporting a change as done: `make lint` and `make test-fast` pass. For changes to the
 Dockerfile, compose, the worker or migrations, also run `make test`.
