@@ -8,6 +8,7 @@ Order of checks:
   5. Stream to storage: size     -> 413
                         type     -> 415
                         chain    -> 422   (rejected uploads leave no file)
+                        disk full -> 507
   6. Database: same key? same payload -> 200 (replay), different -> 409, else insert -> 202
 """
 
@@ -32,6 +33,7 @@ from pipeline.domain.enums import FileKind, FileType
 from pipeline.domain.errors import (
     ConflictError,
     IncompatibleStepError,
+    InsufficientStorageError,
     InvalidRequestError,
     PayloadTooLargeError,
     UnsupportedMediaTypeError,
@@ -40,7 +42,7 @@ from pipeline.domain.pipeline_spec import PipelineSpec
 from pipeline.logging import get_logger
 from pipeline.steps.chain import check_chain
 from pipeline.steps.registry import runner_class
-from pipeline.storage.local import LocalStorage
+from pipeline.storage.local import LocalStorage, is_disk_full
 from pipeline.storage.sniff import extension_matches, sniff_file_type
 
 router = APIRouter()
@@ -67,14 +69,20 @@ def create_job_endpoint(
     _reject_declared_size(request, settings)
 
     job_id = uuid4()
-    stored = store_upload(
-        file.file,
-        storage=storage,
-        job_id=job_id,
-        original_filename=file.filename,
-        max_bytes=settings.max_upload_bytes,
-        classify=lambda head: _classify(head, spec),
-    )
+    try:
+        stored = store_upload(
+            file.file,
+            storage=storage,
+            job_id=job_id,
+            original_filename=file.filename,
+            max_bytes=settings.max_upload_bytes,
+            classify=lambda head: _classify(head, spec),
+        )
+    except OSError as e:
+        if is_disk_full(e):  # the temporary file is already removed by AtomicWriter
+            log.error("upload.disk_full", error=str(e))
+            raise InsufficientStorageError("not enough storage to accept the file") from e
+        raise
     if not extension_matches(stored.filename, stored.file_type):
         log.warning("upload.extension_mismatch", detected=stored.file_type.value)
 

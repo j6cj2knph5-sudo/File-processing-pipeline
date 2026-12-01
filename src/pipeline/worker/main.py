@@ -1,8 +1,14 @@
-"""The worker loop: claim a job, run it, repeat. Stops after the current job on a stop request."""
+"""The worker loop: claim a job, run it, repeat. Stops after the current job on a stop request.
+
+An error escaping a job (for example Postgres is down) does not end the process: the loop logs it
+and waits with a growing delay, then tries again. A job that was running is recovered by the
+reaper once its heartbeat stops; its completed steps are kept.
+"""
 
 import os
 import socket
 import threading
+from collections.abc import Callable
 from uuid import uuid4
 
 from sqlalchemy.orm import Session, sessionmaker
@@ -16,6 +22,9 @@ from pipeline.worker.backoff import RetryPolicy
 from pipeline.worker.executor import execute_job
 
 log = get_logger(__name__)
+
+LOOP_BACKOFF_BASE_SECONDS = 1.0
+LOOP_BACKOFF_CAP_SECONDS = 30.0
 
 
 def new_worker_id() -> str:
@@ -70,9 +79,41 @@ def run_forever(settings: Settings, stop: threading.Event) -> None:
     }
     log.info("worker.started", worker_id=worker_id)
     try:
-        while not stop.is_set():
-            if not run_once(session_factory, storage, worker_id, policy, **timing):
-                stop.wait(settings.worker_poll_interval_seconds)
+        serve(
+            lambda: run_once(session_factory, storage, worker_id, policy, **timing),
+            stop,
+            poll_interval=settings.worker_poll_interval_seconds,
+        )
     finally:
         engine.dispose()
         log.info("worker.stopped", worker_id=worker_id)
+
+
+def loop_backoff(failures: int) -> float:
+    """Wait after `failures` consecutive loop errors: 1 s, 2 s, 4 s ... up to 30 s."""
+    return min(LOOP_BACKOFF_BASE_SECONDS * 2 ** (failures - 1), LOOP_BACKOFF_CAP_SECONDS)
+
+
+def serve(run: Callable[[], bool], stop: threading.Event, poll_interval: float) -> None:
+    """Call `run` until `stop` is set. `run` returns False when there was nothing to do."""
+    failures = 0
+    while not stop.is_set():
+        try:
+            worked = run()
+        except Exception as e:  # BaseException (KeyboardInterrupt, SystemExit) still ends it
+            failures += 1
+            delay = loop_backoff(failures)
+            log.error(
+                "worker.loop_error",
+                error_type=type(e).__name__,
+                failures=failures,
+                retry_in_seconds=delay,
+                exc_info=e,
+            )
+            stop.wait(delay)
+            continue
+        if failures:
+            log.info("worker.loop_recovered", after_failures=failures)
+            failures = 0
+        if not worked:
+            stop.wait(poll_interval)

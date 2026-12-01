@@ -1,5 +1,6 @@
 """POST /jobs end to end, through the real app, database and storage."""
 
+import errno
 import hashlib
 import json
 from collections.abc import Callable
@@ -413,3 +414,29 @@ class TestHealthAndRequestIds:
         body = client.post("/jobs", headers={"X-API-Key": "nope"}).json()
         assert set(body) == {"error"}
         assert set(body["error"]) == {"code", "message", "details"}
+
+
+class TestDiskFull:
+    def test_disk_full_during_upload_is_507_and_creates_no_job(
+        self, client, db_session, tmp_path, monkeypatch
+    ) -> None:
+        def no_space(*_args, **_kwargs):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr("pipeline.api.routes.jobs.store_upload", no_space)
+        before = counts(db_session)
+        response = post(client, body=csv_bytes(tmp_path), pipeline=VALIDATE_CSV_PIPELINE)
+
+        assert response.status_code == 507
+        assert response.json()["error"]["code"] == "insufficient_storage"
+        assert counts(db_session) == before
+
+    def test_other_storage_errors_are_not_reported_as_disk_full(
+        self, client, tmp_path, monkeypatch
+    ) -> None:
+        def denied(*_args, **_kwargs):
+            raise PermissionError(errno.EACCES, "Permission denied")
+
+        monkeypatch.setattr("pipeline.api.routes.jobs.store_upload", denied)
+        with pytest.raises(PermissionError):  # the TestClient re-raises what became a 500
+            post(client, body=csv_bytes(tmp_path), pipeline=VALIDATE_CSV_PIPELINE)

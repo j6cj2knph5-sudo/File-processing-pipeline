@@ -56,15 +56,17 @@ tests/unit/      no database; tests/integration/ real Postgres, API and worker t
    lease).
 3. **Write files with `AtomicWriter`.** Mark a step COMPLETED only after its output is renamed into
    place, in the same transaction that registers the file.
-4. **Only the cleaner deletes files**, only for jobs in a final state, under the job's row lock.
-5. **Layering.** `steps/` must not import `worker`, `db` or `api`. `domain/` imports nothing from the
+4. **A step's input is verified before use** (size and sha256 against its `files` row, in the
+   executor). Keep `size` and `sha256` correct when registering a file.
+5. **Only the cleaner deletes files**, only for jobs in a final state, under the job's row lock.
+6. **Layering.** `steps/` must not import `worker`, `db` or `api`. `domain/` imports nothing from the
    project. Steps never call `get_settings()`; the registry builds them from settings.
-6. **No step-name checks outside `steps/`.** If the executor or the API needs to know something about a
+7. **No step-name checks outside `steps/`.** If the executor or the API needs to know something about a
    step, add a declaration on `StepRunner` (see `steps/base.py`) instead of `if step == "…"`.
-7. **No `eval`, `exec` or free-form expressions**, including in filters (the operator set is closed).
-8. **Error shape and messages.** API errors subclass `ApiError` (`domain/errors.py`) and leave as
+8. **No `eval`, `exec` or free-form expressions**, including in filters (the operator set is closed).
+9. **Error shape and messages.** API errors subclass `ApiError` (`domain/errors.py`) and leave as
    `{"error": {"code", "message", "details"}}`. Tests match on step error messages: keep them stable.
-9. **Every setting must take effect.** A new field in `config.py` needs a use, an entry in
+10. **Every setting must take effect.** A new field in `config.py` needs a use, an entry in
    `docker-compose.yml` (`x-app-env`) if containers should honour it, and a row in the README table.
    Four settings were once defined but ignored (three limits and the step time limit); do not repeat
    that.
