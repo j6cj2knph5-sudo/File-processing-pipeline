@@ -44,6 +44,7 @@ from pipeline.storage import paths
 from pipeline.storage.local import LocalStorage
 from pipeline.worker.backoff import RetryPolicy
 from pipeline.worker.monitor import REASON_CANCEL, LeaseMonitor
+from pipeline.worker.progress import CompositeProgress, StepProgress
 
 log = get_logger(__name__)
 INTERMEDIATE_EXTENSION = "bin"  # the real type is known only after the step runs; kept in the DB
@@ -62,6 +63,7 @@ class _Current:
 class _Settings:
     policy: RetryPolicy
     monitor: LeaseMonitor
+    progress_interval: float
 
 
 def execute_job(
@@ -72,10 +74,11 @@ def execute_job(
     policy: RetryPolicy | None = None,
     heartbeat_interval: float = 10.0,
     stall_timeout: float = 120.0,
+    progress_interval: float = 2.0,
 ) -> None:
     """Run the job until it is COMPLETED, FAILED, CANCELLED, requeued, or the lease is lost."""
     monitor = LeaseMonitor(session_factory, job_id, lease_token, heartbeat_interval, stall_timeout)
-    options = _Settings(policy or RetryPolicy(), monitor)
+    options = _Settings(policy or RetryPolicy(), monitor, progress_interval)
     with job_context(job_id=str(job_id), lease_token=lease_token):
         monitor.start()
         try:
@@ -170,7 +173,17 @@ def _run_step(
             input_type=current.file_type,
             output_path=storage.resolve(output_rel),
             params=step.params,
-            progress=options.monitor,
+            progress=CompositeProgress(
+                options.monitor,
+                StepProgress(
+                    session_factory,
+                    job_id,
+                    token,
+                    index,
+                    input_size=current.path.stat().st_size,
+                    interval=options.progress_interval,
+                ),
+            ),
             should_stop=options.monitor.should_stop,
             job_id=job_id,
         )
