@@ -1,6 +1,6 @@
 """Recovers jobs whose worker stopped heart-beating (crashed, killed, or stalled).
 
-It only writes job and step status. It never deletes files: that is the cleaner's job (T14).
+It only writes job and step status. It never deletes files: that is the cleaner's job.
 
 For each stale PROCESSING job, in its own transaction:
   - recoveries left: the job goes back to PENDING (any worker may claim it), its RUNNING step goes

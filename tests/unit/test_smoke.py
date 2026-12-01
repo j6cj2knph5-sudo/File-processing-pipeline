@@ -1,4 +1,4 @@
-"""T0 smoke test: the package is importable from the src layout."""
+"""Smoke test: the package is importable from the src layout."""
 
 import pipeline
 

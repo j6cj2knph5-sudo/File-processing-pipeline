@@ -1,4 +1,4 @@
-"""T12: a worker dies or stalls; the reaper recovers the job; the job resumes without redoing
+"""A worker dies or stalls; the reaper recovers the job; the job resumes without redoing
 finished steps; a late write from the dead worker has no effect."""
 
 import time

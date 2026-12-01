@@ -1,4 +1,4 @@
-"""T13: the notify step, end to end: a real HTTP receiver, real signatures, real retries."""
+"""The notify step, end to end: a real HTTP receiver, real signatures, real retries."""
 
 import hashlib
 import json

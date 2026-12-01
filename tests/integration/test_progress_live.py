@@ -1,4 +1,4 @@
-"""T15: progress while a step runs, as the database and the status API show it."""
+"""Progress while a step runs, as the database and the status API show it."""
 
 from pathlib import Path
 

@@ -1,9 +1,25 @@
+# Python
 .venv/
 __pycache__/
 *.pyc
+*.egg-info/
+build/
+dist/
+
+# Tools
 .pytest_cache/
 .ruff_cache/
-data/
-.env
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Editors and OS
+.vscode/
+.idea/
 .DS_Store
+
+# Secrets and local data (never commit)
+.env
+data/
 samples/
+*.log

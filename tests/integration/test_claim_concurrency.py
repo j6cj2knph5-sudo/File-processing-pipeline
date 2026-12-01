@@ -1,4 +1,4 @@
-"""The checkpoint for T7: many workers claiming at once never receive the same job twice."""
+"""Many workers claiming at once never receive the same job twice."""
 
 import uuid
 from concurrent.futures import ThreadPoolExecutor

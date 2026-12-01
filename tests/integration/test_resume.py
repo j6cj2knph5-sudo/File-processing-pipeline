@@ -1,4 +1,4 @@
-"""T12: POST /jobs/{id}/resume: a failed job runs again from its first step that did not finish."""
+"""POST /jobs/{id}/resume: a failed job runs again from its first step that did not finish."""
 
 from pathlib import Path
 
