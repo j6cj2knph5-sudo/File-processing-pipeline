@@ -9,29 +9,16 @@ a reaper that recovers abandoned work, and a cleaner that removes expired files.
 - **Reliability:** streamed uploads and processing (bounded memory), retries with backoff, lease-fenced
   workers, crash recovery, cancellation, resume, retention and cleanup.
 - **Design decisions and trade-offs:** [DECISIONS.md](DECISIONS.md). Read it first.
+- **For coding agents:** [AGENTS.md](AGENTS.md) (commands, rules, conventions).
 
-## Architecture
+**Contents.** The four things the assignment asks for:
+[How to run the project](#how-to-run-the-project) ·
+[How to run tests](#how-to-run-tests) ·
+[Example API calls](#example-api-calls) ·
+[Processing steps implemented](#processing-steps-implemented).
+How it is built: [High-level design](#high-level-design).
 
-```
-                 ┌──────────┐   claim (SKIP LOCKED)   ┌──────────┐
- client ──────▶  │   api    │ ───────────────┐        │  worker  │ ×N
-  POST /jobs     │ (FastAPI)│                ▼        │ steps,   │
-  GET  /jobs/…   └────┬─────┘        ┌────────────┐   │ heartbeat│
-                      │              │ postgres   │◀──┤          │
-                      │ streamed     │ jobs,      │   └────┬─────┘
-                      ▼ writes       │ job_steps, │        │ files
-              ┌──────────────┐       │ file_refs  │        ▼
-              │ /data volume │◀──────┤            │   ┌──────────┐   ┌──────────┐
-              │ (files)      │       └────────────┘◀──│  reaper  │   │ cleaner  │
-              └──────────────┘        recovers stale  └──────────┘   └──────────┘
-                                      jobs (status only)            deletes expired
-                                                                    files and orphans
-```
-
-The database is the single source of truth, and it is also the queue. Every worker write is fenced
-by the job's lease token, so a worker that lost its job cannot overwrite the new owner's state.
-
-## Quick start
+## How to run the project
 
 Requirements: Docker (Docker Desktop, or Colima on macOS), and optionally uv and Python 3.12 for running
 tests on the host.
@@ -46,6 +33,18 @@ On macOS with Colima instead of Docker Desktop: `colima start --vm-type vz --cpu
 same commands. The compose file is runtime-neutral.
 
 Stop with `make down` (the data volumes are kept). `make db-reset` deletes the database.
+
+## How to run tests
+
+```bash
+make test           # the whole suite in the test container (unit, integration, the 100 MB test)
+make test-fast      # on the host, without the slow test (needs uv and make db-up)
+make test-unit      # pure unit tests, no database
+```
+
+The integration tests use their own database (`pipeline_test`), created on first use, so they never
+touch the data of a running stack. The 100 MB test checks that Python memory stays under 50 MB while a
+107 MB CSV goes through four steps (measured: 2.9 MB).
 
 ## Example API calls
 
@@ -104,7 +103,7 @@ curl -s -X POST -H "X-API-Key: dev-key" localhost:8000/jobs/<job_id>/resume
 
 Errors always have the same shape: `{"error": {"code": "...", "message": "...", "details": {...}}}`.
 
-## Steps
+## Processing steps implemented
 
 | Step | Parameters | What it does |
 |---|---|---|
@@ -119,6 +118,207 @@ Filter operators: `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `contains`, `in`, `is_em
 Each step can also set `"retry": {"max_attempts": n}` (1 to 10).
 
 Limits: at most 10 steps per pipeline (`MAX_PIPELINE_STEPS`); uploads up to 100 MiB (`MAX_UPLOAD_BYTES`).
+
+## High-level design
+
+### Components
+
+Six containers, one image. Every service except Postgres runs the same code with a different command.
+
+| Service | Command | Responsibility | How many |
+|---|---|---|---|
+| `api` | `uvicorn pipeline.api.app:create_app --factory` | Accepts uploads, validates the pipeline, streams the file to disk, queues the job. Serves status, downloads, cancel and resume. | Any number (stateless) |
+| `worker` | `python -m pipeline.worker` | Claims a job, runs its steps in order, renews its lease (heartbeat), reports progress. | Any number (`--scale worker=N`) |
+| `reaper` | `python -m pipeline.maintenance.reaper` | Finds jobs whose heartbeat stopped and requeues them, or fails them after `MAX_RECOVERIES`. Writes status only. | One or more (safe) |
+| `cleaner` | `python -m pipeline.maintenance.cleaner` | Sets retention deadlines on finished jobs, deletes expired files and orphans. The only component that deletes files. | One or more (safe) |
+| `migrate` | `alembic upgrade head` | Applies the schema; the other services start only after it succeeds. | Runs once |
+| `postgres` | `postgres:16` | All state, and the job queue. | One |
+
+```
+                 ┌──────────┐   claim (SKIP LOCKED)   ┌──────────┐
+ client ──────▶  │   api    │ ───────────────┐        │  worker  │ ×N
+  POST /jobs     │ (FastAPI)│                ▼        │ steps,   │
+  GET  /jobs/…   └────┬─────┘        ┌────────────┐   │ heartbeat│
+                      │              │ postgres   │◀──┤          │
+                      │ streamed     │ jobs,      │   └────┬─────┘
+                      ▼ writes       │ job_steps, │        │ files
+              ┌──────────────┐       │ file_refs  │        ▼
+              │ /data volume │◀──────┤            │   ┌──────────┐   ┌──────────┐
+              │ (files)      │       └────────────┘◀──│  reaper  │   │ cleaner  │
+              └──────────────┘        recovers stale  └──────────┘   └──────────┘
+                                      jobs (status only)            deletes expired
+                                                                    files and orphans
+```
+
+Two ideas carry the design:
+
+- **The database is the single source of truth, and it is also the queue.** Creating a job and queueing
+  it is one transaction, so a job is never half-created. Workers pull work with
+  `SELECT … FOR UPDATE SKIP LOCKED`, so they never wait for each other or receive the same job.
+- **Every worker write is fenced by a lease token.** Each claim increments the job's `lease_token`, and
+  every write a worker makes includes "…and the token is still mine". A worker that was presumed dead
+  and comes back cannot overwrite the state written by the worker that took over.
+
+### One job, end to end
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client
+    participant A as api
+    participant F as /data volume
+    participant DB as Postgres
+    participant W as worker
+    C->>A: POST /jobs (file + pipeline JSON)
+    A->>A: check key, validate pipeline, check the type chain
+    A->>F: stream the file to disk (1 MiB chunks, sha256)
+    A->>DB: insert file, job and steps in one transaction
+    A-->>C: 202 job_id
+    W->>DB: claim the oldest PENDING job (SKIP LOCKED, lease_token + 1)
+    Note over W,DB: a heartbeat thread renews the lease every 10 s
+    loop each step, in order
+        W->>DB: step RUNNING (fenced by the lease token)
+        W->>F: read the input, write the output to a temp file, rename it
+        W->>DB: register the output and mark the step COMPLETED (one transaction)
+    end
+    W->>DB: job COMPLETED
+    C->>A: GET /jobs/{id}
+    A-->>C: status, progress per step, result link
+    C->>A: GET /jobs/{id}/result
+    A->>F: stream the output file
+    A-->>C: 200 and the file
+```
+
+### Job and step states
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> PENDING: POST /jobs
+    PENDING --> PROCESSING: a worker claims it
+    PENDING --> CANCELLED: cancel
+    PROCESSING --> COMPLETED: last step done
+    PROCESSING --> FAILED: a step failed for good, or the worker was lost too often
+    PROCESSING --> CANCELLED: cancel seen at a checkpoint
+    PROCESSING --> PENDING: retry after backoff, or recovered by the reaper
+    FAILED --> PENDING: POST /resume
+    COMPLETED --> [*]
+    CANCELLED --> [*]
+```
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> PENDING
+    PENDING --> RUNNING: started (attempt + 1)
+    PENDING --> SKIPPED: an earlier step failed, or the job was cancelled
+    RUNNING --> COMPLETED: output registered
+    RUNNING --> FAILED: permanent error, or attempts used up
+    RUNNING --> PENDING: transient error (retry), or the worker was lost
+    RUNNING --> SKIPPED: cancelled while running
+    FAILED --> PENDING: resume
+    SKIPPED --> PENDING: resume
+```
+
+The PDF's `STEP_1 … STEP_n` states are `PROCESSING` plus `current_step_index`, and `STEP_FAILED` is the
+step's own `FAILED` status. The allowed transitions are defined once, in
+`src/pipeline/domain/state_machine.py`, and enforced in SQL by every update's `WHERE status = …`.
+
+### Data model
+
+```mermaid
+erDiagram
+    jobs ||--|{ job_steps : "has, in order"
+    file_references ||--o{ jobs : "is the input or output of"
+    file_references |o--o{ job_steps : "is the output of"
+    jobs {
+        uuid id PK
+        string status
+        int current_step_index
+        int lease_token
+        timestamptz heartbeat_at
+        timestamptz available_at
+        int recovery_count
+        bool cancel_requested
+        string idempotency_key
+    }
+    job_steps {
+        uuid job_id PK
+        int step_index PK
+        string type
+        jsonb params
+        string status
+        int attempt
+        int max_attempts
+        int progress_percent
+        jsonb result_meta
+        string error_type
+    }
+    file_references {
+        uuid id PK
+        string kind
+        string storage_path
+        bigint size
+        string sha256
+        timestamptz expires_at
+        timestamptz deleted_at
+    }
+```
+
+- `jobs` is both the record of a job and its place in the queue (`status = PENDING` and
+  `available_at <= now()` means "claimable").
+- `job_steps` has one row per step: its status, attempts, progress, error and output.
+- `file_references` describes every file: the input, each step's output, and the final result.
+  `expires_at` is the retention deadline and `deleted_at` records that the cleaner removed it.
+
+### Code structure
+
+The code is split into layers. An arrow means "imports"; there are no cycles, and the lower layers know
+nothing about the upper ones.
+
+```mermaid
+flowchart LR
+    api --> steps & db & storage
+    worker --> steps & db & storage
+    maintenance --> db & storage
+    steps --> storage & webhooks & domain
+    db --> domain
+    storage --> domain
+    webhooks --> domain
+```
+
+- `domain` (enums, errors, request schema, state machine) depends on nothing.
+- `steps` is pure "file in, file out": it never imports `worker`, `db` or `api`. What a step needs from
+  the worker (progress reporting, a stop signal) is passed in as small interfaces.
+- Each step describes itself: the types it accepts and produces, whether its failure fails the job,
+  and its retry default. The executor and the API ask the step instead of checking step names, so a new
+  step is one module and one registry line ([Adding a step](#adding-a-step)).
+- All SQL is in `db/repositories`; business code never writes queries.
+
+### How reliability is achieved
+
+| Concern | Mechanism | Details |
+|---|---|---|
+| Files up to 100 MB | Everything is streamed: upload in 1 MiB chunks, rows read and written one at a time. Measured peak: 2.9 MB of Python memory for a 107 MB file through four steps. | [DECISIONS §1](DECISIONS.md#1-large-file-handling) |
+| A step fails | Permanent errors (bad data) fail the job at once. Transient errors (network, disk) are retried with exponential backoff and jitter. Completed steps are never run again. | [DECISIONS §2](DECISIONS.md#2-step-failure-strategy) |
+| A worker dies or hangs | Its heartbeat stops; the reaper requeues the job; the next worker resumes from the first unfinished step. The dead worker's late writes are refused by the lease token. | [Recovery](DECISIONS.md#recovery-t12) |
+| Two workers, one job | `SKIP LOCKED` claim plus lease-token fencing. | [Queue and Concurrency](DECISIONS.md#queue-and-concurrency) |
+| Partial files | Outputs are written to a temp file, synced and renamed. A reader sees no file or a complete file. | [DECISIONS §1](DECISIONS.md#1-large-file-handling) |
+| Duplicate requests | `Idempotency-Key`: the same request returns the same job, a different request with the same key gets 409. | [Validation and Security](DECISIONS.md#validation-and-security) |
+| Disk filling up | The cleaner removes a finished job's files after `RETENTION_HOURS`, and orphans after `ORPHAN_GRACE_HOURS`. It never touches an active job. | [DECISIONS §3](DECISIONS.md#3-file-cleanup-strategy) |
+| Webhook down | Retried; a webhook that cannot be delivered does not fail the job. Signed, deduplicated by `event_id`, SSRF-checked. | [Webhook Reliability](DECISIONS.md#webhook-reliability-t13) |
+| Progress | Bytes consumed per step, written at most every 2 s, fenced by the lease token. | [DECISIONS §4](DECISIONS.md#4-progress-tracking) |
+
+### Where files live
+
+```
+/data/jobs/<job_id>/input/<sanitised original name>      the upload
+/data/jobs/<job_id>/l<lease_token>/step<n>_<type>.bin     one file per step that writes output
+```
+
+The lease token is part of the path, so a worker that lost its job can never overwrite a file written by
+the worker that took over. The real type of each file is stored in `file_references`; downloads get a
+proper name and extension.
 
 ## Adding a step
 
@@ -154,18 +354,6 @@ uv run python scripts/run_webhook.py --url http://host.docker.internal:9000/hook
 The broken samples show the failure paths: `broken_ragged.csv` (wrong number of fields, reported with the
 line), `broken_quote.csv` (unclosed quote), `broken_encoding.csv` (not UTF-8), and `broken_json.json`
 (an object, not an array, refused at upload).
-
-## Tests
-
-```bash
-make test           # the whole suite in the test container (unit, integration, the 100 MB test)
-make test-fast      # on the host, without the slow test (needs uv and make db-up)
-make test-unit      # pure unit tests, no database
-```
-
-The integration tests use their own database (`pipeline_test`), created on first use, so they never
-touch the data of a running stack. The 100 MB test checks that Python memory stays under 50 MB while a
-107 MB CSV goes through four steps (measured: 2.9 MB).
 
 ## Configuration
 
@@ -216,9 +404,10 @@ src/pipeline/
   api/          HTTP: routes, auth, streamed upload, error shape
   config.py     settings from the environment
   db/           models, Alembic-managed schema, fenced repositories
-  domain/       enums, errors, pipeline definition, type rules, state machine
+  domain/       enums, errors, pipeline definition (request schema), state machine
   maintenance/  reaper (recovers abandoned jobs) and cleaner (retention, orphans)
-  steps/        one module per step; registry.py maps names to steps
+  steps/        one module per step (each declares its own type rules);
+                registry.py builds runners from settings; chain.py checks a pipeline
   storage/      atomic writes, content sniffing, safe paths
   webhooks/     URL check (SSRF), signing, HTTP client, payload
   worker/       claim loop, executor, lease monitor, progress
