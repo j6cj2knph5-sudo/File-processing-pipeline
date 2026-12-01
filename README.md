@@ -20,8 +20,8 @@ How it is built: [High-level design](#high-level-design).
 
 ## How to run the project
 
-Requirements: Docker (Docker Desktop, or Colima on macOS), and optionally uv and Python 3.12 for running
-tests on the host.
+Requirements: Docker (Docker Desktop, or Colima on macOS) and `python3` (for the sample files).
+uv and Python 3.12 are optional, for running tests and demos on the host.
 
 ```bash
 cp .env.example .env          # optional: change API_KEYS and the Postgres password
@@ -48,7 +48,12 @@ touch the data of a running stack. The 100 MB test checks that Python memory sta
 
 ## Example API calls
 
-The examples use the development key `dev-key`. Set `API_KEYS` for anything else.
+The examples use the development key `dev-key`. Set `API_KEYS` for anything else. They read
+files from `samples/`, so create those first:
+
+```bash
+make sample-data   # writes samples/people.csv and other good and broken inputs
+```
 
 **Submit a job** (the pipeline is a JSON document in the `pipeline` form field; the file is `file`):
 
