@@ -38,7 +38,9 @@ services:
       retries: 15
 
   migrate:
-    build: .
+    build:
+      context: .
+      target: runtime
     image: file-pipeline:dev
     command: ["alembic", "upgrade", "head"]
     environment: *app-env
@@ -79,7 +81,9 @@ services:
     restart: unless-stopped
 
   api:
-    build: .
+    build:
+      context: .
+      target: runtime
     image: file-pipeline:dev
     environment: *app-env
     ports:
@@ -94,6 +98,20 @@ services:
       interval: 5s
       timeout: 4s
       retries: 10
+
+  tests:
+    build:
+      context: .
+      target: test
+    image: file-pipeline:test
+    profiles: ["test"]   # not started by `up`; run with `docker compose --profile test run --rm tests`
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-pipeline}:${POSTGRES_PASSWORD:-pipeline}@postgres:5432/${POSTGRES_DB:-pipeline}
+      API_KEYS: test-key-a,test-key-b
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["pytest", "-q"]
 
 volumes:
   pgdata:

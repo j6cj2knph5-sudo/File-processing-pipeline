@@ -1,7 +1,6 @@
 # Design Decisions
 
-> **Status: working draft, updated at every checkpoint.** Sections marked _Planned_ describe the
-> agreed design for code that is not written yet; they become facts when the task lands.
+> **Status: final for the submission.** Every section describes code that exists and was tested.
 > Section 5 and `AI_USAGE.md` are for the author to write in their own words.
 
 ## 1. Large File Handling
@@ -40,8 +39,9 @@ safe, and it keeps the design valid if the limit is raised.
 | decompress (gzip) | 91 MB | 3.5 MB |
 | decompress (zip, one member) | 4 MB zip, 91 MB member | streamed, same bound |
 
-Memory is bounded by one row / one item / one 1 MiB chunk. A test asserting a memory bound
-on a ~100 MB file is planned for T16.
+Memory is bounded by one row / one item / one 1 MiB chunk. Measured by a test (T16): a 107 MB
+CSV through validate, transform, convert and compress peaks at **2.9 MB** of Python memory, against
+a bound of 50 MB. The test is marked `slow` (about 75 s with tracing on).
 
 **Known limits**
 - `tracemalloc` does not see allocations inside C extensions (ijson's yajl buffers), so real
@@ -152,7 +152,7 @@ per job). Per-step `progress_percent` is best-effort telemetry: bytes consumed d
 size, so no counting pass is needed.
 
 **Granularity:** steps call `ctx.checkpoint(bytes_read)` every 1000 rows (or 16 chunks), and the
-worker's reporter _(planned, T15)_ writes to the database at most every 2 seconds and only
+worker's progress writer (built in T15) writes to the database at most every 2 seconds and only
 when the value changed, in its own short single-row `UPDATE`, guarded by the lease token.
 
 **Trade-offs:** about one tiny write per running job every 2 seconds is negligible next to the
@@ -254,9 +254,8 @@ queries: the claim (`PENDING` by `available_at`, `created_at`) and the reaper
 - A claim does not wait for a row locked by another worker: it takes the next job
   (tested with a deliberately held lock).
 
-**Known limits (for T11 and T12):** the claim orders by `created_at`, not by priority; the
-reaper, heartbeat and resume are not written yet; `available_at` uses the database clock, so
-all workers must agree on it (they do: one Postgres).
+**Known limits:** the claim orders by `created_at`, not by priority. `available_at` uses the
+database clock, so all workers agree on it (they share one Postgres).
 
 ## Execution, Status and Downloads (T9)
 
@@ -285,13 +284,11 @@ validates.
 - **Downloads:** 409 until the job is `COMPLETED`; 410 once the file is marked deleted or is
   missing from disk; 404 for a passthrough step, which has no output of its own.
 
-**Known limits (closed in later tasks):**
-- A transient error currently fails the job. Retries with backoff come in T11.
-- An unexpected exception is recorded as a permanent error, with a generic message. The full
-  traceback goes to the log only.
-- If a worker dies mid-step, the job stays `PROCESSING` and the step stays `RUNNING` until the
-  reaper recovers it (T12).
-- Progress is coarse (steps, not rows) until T15.
+**Known limits:**
+- An unexpected exception is retried like a transient error, then recorded as permanent with a
+  generic message. The full traceback goes to the log only (T11).
+- A worker that dies mid-step is recovered by the reaper (T12).
+- Progress is per step and per percentage of input bytes (T15).
 
 ## Pipelines and Testing (T10)
 
@@ -312,9 +309,9 @@ the middle of a test run. The concurrency test then reported two jobs as never c
 5). The claim code was correct; the state of the missing jobs showed another worker had claimed
 them. The fix is a separate database, created on first use.
 
-**Decision: a step that is not implemented fails the job with a clear message.** `notify` is
-accepted by the API, but its worker code comes in T13. Until then the job fails with
-"step 'notify' is not available in this version of the worker", not with a generic internal error.
+**Decision: a step that is not implemented fails the job with a clear message.** This was the
+behaviour while `notify` had no worker code; T13 implemented `notify`, so the message is no longer
+reached for any step in the assignment. It stays as the guard for an unknown step name.
 
 ## Recovery (T12)
 
@@ -453,6 +450,19 @@ are excluded from the build context.
 - `convert` refuses an empty JSON array (or objects without keys). A CSV without a header row
   could not be read back by this pipeline, so producing one would hand the client a file the
   pipeline itself rejects.
+- `validate` is the first step in most pipelines, but nothing requires it: the chain is checked
+  as given. A CSV with ragged rows is still recognised as CSV, so `validate` can report the line.
+- A job's status is only read from the database. Progress percentages and heartbeats are
+  telemetry: losing one never changes a job's result.
+- Retries: a step runs at most `max_attempts` times (default 2; `notify` 5; per-step override).
+  A crashed run counts as an attempt. Each attempt waits `base * 2^(n-1)` seconds, capped, with
+  jitter.
+- Webhooks: `notify` must be the last step. A webhook that cannot be delivered never fails the
+  job: the job completes and the notify step shows the failure.
+- Cancel: a pending job is cancelled at once; a running job stops at its next check, and its
+  partial output is discarded.
+- Deadlines: each file of a final job is kept for `RETENTION_HOURS` (24 by default) after
+  `completed_at`, then removed by the cleaner. Active jobs are never deleted.
 - `compress` writes gzip with `mtime=0` and no filename, so the same input always gives the
   same bytes and sha256 (useful for idempotent re-runs and for comparing results).
 - `decompress` detects gzip or zip from the content. The decompressed file's type is detected
@@ -481,6 +491,7 @@ are excluded from the build context.
 ## Simplifications and Out of Scope
 
 - Parallel execution of independent steps and processing-time estimation (both "nice to have").
+- Resume with a fresh retry budget after a worker crash: the crashed attempt counts (see Recovery).
 - Early abort of oversized uploads (needs a streaming multipart parser or a reverse proxy limit).
 - Object storage instead of local disk; a real auth model instead of static API keys.
 - Live progress in Redis; a "job failed" webhook.

@@ -10,5 +10,4 @@ data
 .ruff_cache
 .coverage
 htmlcov
-tests
 TASKS.md
