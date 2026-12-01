@@ -12,10 +12,20 @@ An empty JSON array (or objects with no keys) is refused: a CSV without a header
 read back, so producing one would create a file the pipeline itself rejects.
 """
 
+from collections.abc import Callable
+from typing import Self
+
+from pipeline.config import Settings
 from pipeline.domain.enums import FileType
-from pipeline.domain.errors import PermanentStepError
+from pipeline.domain.errors import IncompatibleStepError, PermanentStepError
 from pipeline.domain.pipeline_spec import ConvertParams
-from pipeline.steps.base import CHECKPOINT_EVERY_ROWS, StepContext, StepResult, StepRunner
+from pipeline.steps.base import (
+    CHECKPOINT_EVERY_ROWS,
+    StepContext,
+    StepResult,
+    StepRunner,
+    require_input,
+)
 from pipeline.steps.io.csv_io import CsvSource, check_header, csv_writer, utf8_text_writer
 from pipeline.steps.io.json_io import JsonArrayWriter, JsonItem, JsonSource
 from pipeline.steps.transform.operators import to_text
@@ -25,27 +35,45 @@ DEFAULT_MAX_COLUMNS = 1000
 
 
 class ConvertRunner(StepRunner[ConvertParams]):
+    """Converts between the formats listed in CONVERTERS. A new pair is one function + one entry."""
+
     name = "convert"
 
     def __init__(self, max_columns: int = DEFAULT_MAX_COLUMNS) -> None:
         self._max_columns = max_columns
 
+    @classmethod
+    def from_settings(cls, settings: Settings) -> Self:
+        return cls(max_columns=settings.max_json_columns)
+
+    @classmethod
+    def output_type(
+        cls, index: int, current: FileType | None, params: ConvertParams
+    ) -> FileType | None:
+        require_input(index, cls.name, current, frozenset(src for src, _ in CONVERTERS))
+        target = FileType(params.output_format)
+        if current == target:
+            raise IncompatibleStepError(index, f"file is already {target.value}")
+        if current is not None and (current, target) not in CONVERTERS:
+            raise IncompatibleStepError(
+                index, f"cannot convert a {current.value} file to {target.value}"
+            )
+        return target
+
     def run(self, ctx: StepContext[ConvertParams]) -> StepResult:
         target = FileType(ctx.params.output_format)
-        if (ctx.input_type, target) == (FileType.CSV, FileType.JSON):
-            rows, written = _csv_to_json(ctx)
-        elif (ctx.input_type, target) == (FileType.JSON, FileType.CSV):
-            rows, written = _json_to_csv(ctx, self._max_columns)
-        else:
+        converter = CONVERTERS.get((ctx.input_type, target))
+        if converter is None:
             raise PermanentStepError(
                 f"cannot convert a {ctx.input_type.value} file to {target.value}"
             )
+        rows, written = converter(ctx, self._max_columns)
 
         ctx.progress.report(ctx.input_path.stat().st_size)
         return StepResult(output=written, output_type=target, meta={"rows": rows})
 
 
-def _csv_to_json(ctx: StepContext[ConvertParams]) -> tuple[int, WrittenFile]:
+def _csv_to_json(ctx: StepContext[ConvertParams], _max_columns: int) -> tuple[int, WrittenFile]:
     rows = 0
     with CsvSource(ctx.input_path) as source, AtomicWriter(ctx.output_path) as out:
         header = source.header
@@ -120,3 +148,12 @@ def _require_object(item: JsonItem) -> None:
         raise PermanentStepError(
             f"item {item.index}: expected an object, found {type(item.value).__name__}"
         )
+
+
+Converter = Callable[[StepContext[ConvertParams], int], tuple[int, WrittenFile]]
+
+# (input type, output type) -> function. The type rules above are derived from these keys.
+CONVERTERS: dict[tuple[FileType, FileType], Converter] = {
+    (FileType.CSV, FileType.JSON): _csv_to_json,
+    (FileType.JSON, FileType.CSV): _json_to_csv,
+}

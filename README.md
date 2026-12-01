@@ -120,6 +120,25 @@ Each step can also set `"retry": {"max_attempts": n}` (1 to 10).
 
 Limits: at most 10 steps per pipeline (`MAX_PIPELINE_STEPS`); uploads up to 100 MiB (`MAX_UPLOAD_BYTES`).
 
+## Adding a step
+
+A step describes itself, so nothing outside its own module needs to change:
+
+1. **Params model** in `src/pipeline/domain/pipeline_spec.py`, plus its entry in the `StepSpec` union
+   (this is what validates requests at the API boundary).
+2. **A runner module** in `src/pipeline/steps/`: a `StepRunner` subclass with `name`, `run()`, and any
+   of these declarations it needs:
+   - `accepts` and `output_type()`: which input types it takes and what it produces (checked for
+     the whole chain at upload, and again before the step runs);
+   - `failure_fails_job`: `False` if a failure should still complete the job (as `notify` does);
+   - `max_attempts_setting`: the setting that holds its default number of attempts;
+   - `from_settings()`: how to build it from the configuration (limits, secrets).
+3. **One line** in `src/pipeline/steps/registry.py`.
+
+The executor, the API and the chain check are not edited. A new conversion pair is one function and
+one entry in `CONVERTERS` (`src/pipeline/steps/convert.py`). `tests/unit/test_registry.py` registers a
+step from outside the package to prove it.
+
 ## Sample data and demos
 
 ```bash

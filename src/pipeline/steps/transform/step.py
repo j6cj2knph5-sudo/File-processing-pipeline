@@ -12,7 +12,13 @@ from typing import Any
 from pipeline.domain.enums import FileType
 from pipeline.domain.errors import PermanentStepError
 from pipeline.domain.pipeline_spec import TransformParams
-from pipeline.steps.base import CHECKPOINT_EVERY_ROWS, StepContext, StepResult, StepRunner
+from pipeline.steps.base import (
+    CHECKPOINT_EVERY_ROWS,
+    DATA_TYPES,
+    StepContext,
+    StepResult,
+    StepRunner,
+)
 from pipeline.steps.io.csv_io import CsvSource, check_header, csv_writer, utf8_text_writer
 from pipeline.steps.io.json_io import JsonArrayWriter, JsonSource
 from pipeline.steps.transform.operators import CellError, apply_transform, matches
@@ -68,6 +74,7 @@ class RowProcessor:
 
 class TransformRunner(StepRunner[TransformParams]):
     name = "transform"
+    accepts = DATA_TYPES  # the output keeps the input's type (the default rule)
 
     def run(self, ctx: StepContext[TransformParams]) -> StepResult:
         if ctx.input_type is FileType.CSV:

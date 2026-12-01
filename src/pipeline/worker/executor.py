@@ -36,10 +36,10 @@ from pipeline.domain.errors import (
     TransientStepError,
 )
 from pipeline.domain.pipeline_spec import PipelineSpec, StepSpec
-from pipeline.domain.type_compat import check_step
 from pipeline.logging import get_logger, job_context
 from pipeline.steps.base import StepContext, StepResult
-from pipeline.steps.registry import get_runner
+from pipeline.steps.chain import check_step
+from pipeline.steps.registry import get_runner, runner_class
 from pipeline.storage import paths
 from pipeline.storage.local import LocalStorage
 from pipeline.worker.backoff import RetryPolicy
@@ -383,12 +383,12 @@ def _give_up(
     error_type: ErrorType,
     message: str,
 ) -> None:
-    """A step will not succeed. Normally that fails the job; for `notify` it does not.
+    """A step will not succeed. Normally that fails the job; a step can declare otherwise.
 
-    The data was processed correctly, so a missing webhook completes the job and leaves the
-    notify step FAILED, visible in the status API (see steps/notify.py).
+    `notify` does (failure_fails_job = False): the data was processed correctly, so a missing
+    webhook completes the job and leaves the step FAILED, visible in the status API.
     """
-    if step.step != "notify":
+    if runner_class(step.step).failure_fails_job:
         _fail(session_factory, job_id, token, index, error_type, message)
         return
 

@@ -9,18 +9,22 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, ClassVar, Protocol
+from typing import Any, ClassVar, Protocol, Self
 from uuid import UUID
 
 from pydantic import BaseModel
 
+from pipeline.config import Settings
 from pipeline.domain.enums import FileType
-from pipeline.domain.errors import StepInterruptedError
+from pipeline.domain.errors import IncompatibleStepError, StepInterruptedError
 from pipeline.logging import get_logger
 from pipeline.storage.atomic import WrittenFile
 
 CHECKPOINT_EVERY_ROWS = 1000  # how often row-based steps call `ctx.checkpoint`
 CHECKPOINT_EVERY_CHUNKS = 16  # same for chunk-based steps (16 x 1 MiB)
+
+DATA_TYPES = frozenset({FileType.CSV, FileType.JSON})
+ARCHIVE_TYPES = frozenset({FileType.GZIP, FileType.ZIP})
 
 
 class ProgressReporter(Protocol):
@@ -79,10 +83,47 @@ class StepResult:
 
 
 class StepRunner[P: BaseModel](ABC):
-    """One processing step. Subclasses are stateless; register them in `registry.py`."""
+    """One processing step. Subclasses are stateless; register them in `registry.py`.
+
+    A step describes itself, so that nothing outside its module needs to know about it:
+      accepts / output_type   which input types it takes and what it produces (checked at
+                              upload for the whole chain, and again before the step runs)
+      failure_fails_job       whether a step that cannot succeed fails the job (notify: no)
+      max_attempts_setting    the Settings field holding its default number of attempts
+      from_settings           how to build it from the configuration (limits, secrets)
+    """
 
     name: ClassVar[str]
+    accepts: ClassVar[frozenset[FileType] | None] = None  # None: any type
+    failure_fails_job: ClassVar[bool] = True
+    max_attempts_setting: ClassVar[str] = "retry_max_attempts_default"
+
+    @classmethod
+    def output_type(cls, index: int, current: FileType | None, params: P) -> FileType | None:
+        """The type this step produces from `current` (None = not known until it runs).
+
+        Raises IncompatibleStepError when the step cannot take `current`. The default accepts
+        `accepts` and passes the type through; steps that change the type override this.
+        """
+        require_input(index, cls.name, current, cls.accepts)
+        return current
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> Self:
+        """Build the runner from the configuration. Runners with limits or secrets override this."""
+        return cls()
 
     @abstractmethod
     def run(self, ctx: StepContext[P]) -> StepResult:
         """Process `ctx.input_path`. Raise PermanentStepError / TransientStepError on failure."""
+
+
+def require_input(
+    index: int, step_name: str, current: FileType | None, accepted: frozenset[FileType] | None
+) -> None:
+    """Raise if `current` is known and not one of `accepted` (None accepts any type)."""
+    if accepted is not None and current is not None and current not in accepted:
+        wanted = " or ".join(sorted(t.value for t in accepted))
+        raise IncompatibleStepError(
+            index, f"{step_name} cannot process a {current.value} file (needs {wanted})"
+        )

@@ -7,9 +7,16 @@ first problem. Produces metadata but no new file (passthrough: output == input).
 from typing import Any
 
 from pipeline.domain.enums import FileType
-from pipeline.domain.errors import PermanentStepError
+from pipeline.domain.errors import IncompatibleStepError, PermanentStepError
 from pipeline.domain.pipeline_spec import ValidateParams
-from pipeline.steps.base import CHECKPOINT_EVERY_ROWS, StepContext, StepResult, StepRunner
+from pipeline.steps.base import (
+    CHECKPOINT_EVERY_ROWS,
+    DATA_TYPES,
+    StepContext,
+    StepResult,
+    StepRunner,
+    require_input,
+)
 from pipeline.steps.io.csv_io import CsvSource, check_header
 from pipeline.steps.io.json_io import JsonSource
 from pipeline.storage.local import read_head, sha256_file
@@ -20,6 +27,19 @@ _UTF8_BOM = b"\xef\xbb\xbf"
 
 class ValidateRunner(StepRunner[ValidateParams]):
     name = "validate"
+    accepts = DATA_TYPES
+
+    @classmethod
+    def output_type(
+        cls, index: int, current: FileType | None, params: ValidateParams
+    ) -> FileType | None:
+        require_input(index, cls.name, current, cls.accepts)
+        expected = FileType(params.expected_type)
+        if current is not None and current != expected:
+            raise IncompatibleStepError(
+                index, f"validate expects {expected.value} but the file is {current.value}"
+            )
+        return expected
 
     def run(self, ctx: StepContext[ValidateParams]) -> StepResult:
         expected = FileType(ctx.params.expected_type)

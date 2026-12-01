@@ -37,8 +37,9 @@ from pipeline.domain.errors import (
     UnsupportedMediaTypeError,
 )
 from pipeline.domain.pipeline_spec import PipelineSpec
-from pipeline.domain.type_compat import check_chain
 from pipeline.logging import get_logger
+from pipeline.steps.chain import check_chain
+from pipeline.steps.registry import runner_class
 from pipeline.storage.local import LocalStorage
 from pipeline.storage.sniff import extension_matches, sniff_file_type
 
@@ -196,13 +197,12 @@ def _persist(
 
 
 def _draft(step: dict, settings: Settings) -> StepDraft:
+    """The per-step override if given, else the default the step declares for itself."""
     retry = step.get("retry")
     if retry:
         attempts = retry["max_attempts"]
-    elif step["step"] == "notify":
-        attempts = settings.retry_max_attempts_notify
     else:
-        attempts = settings.retry_max_attempts_default
+        attempts = getattr(settings, runner_class(step["step"]).max_attempts_setting)
     return StepDraft(type=step["step"], params=step["params"], max_attempts=attempts)
 
 

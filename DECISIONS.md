@@ -387,6 +387,32 @@ only when the step completes.
 **Live (containers, 44 MB, 3 steps):** the overall share moved 0 -> 33 -> 48 -> 63 -> 67 -> 75 -> 84
 -> 93 -> 100% as the steps ran, and the step's own share moved from 0% to 100% within each step.
 
+## Extensibility (T17)
+
+**Approach chosen:** each step describes itself (accepted input types, output type, whether its
+failure fails the job, the setting that holds its retry default, and how to build it from the
+configuration). The registry is the only place that turns settings into runners.
+
+**Why:** before this change, adding a step meant editing existing logic in three places outside
+the step: one `match` over every step class for the type rules, and two checks for the name
+`"notify"` (in the executor and in the API). Those were the weakest points of a SOLID review
+(open/closed and dependency inversion).
+
+**Result:** a new step is a params model, one runner module and one registry line, with no
+edits to the executor, the API or the chain check. A new conversion pair is one function and one
+map entry. A test registers a step from outside the package and checks it without touching the
+chain code. Steps no longer read global settings; only the registry does.
+
+**Bug found while doing this:** `MAX_JSON_COLUMNS`, `MAX_DECOMPRESSED_BYTES` and
+`MAX_COMPRESSION_RATIO` were defined in the settings but never reached the steps, which used
+built-in defaults with the same values. Changing them had no effect. They are now applied, and
+tested. It is the same kind of gap as the unenforced step time limit found in T16: a setting
+that exists but does nothing.
+
+**Remaining:** the request schema (`pipeline_spec.py`) still lists every step's params model,
+because it validates requests before any step code is involved. The executor is still the
+largest module (it runs steps and decides outcomes); splitting it is the next refactor.
+
 ## Validation and Security
 
 **Upload API (T8, built):**

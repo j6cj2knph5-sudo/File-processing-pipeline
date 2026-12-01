@@ -21,12 +21,20 @@ import zipfile
 import zlib
 from collections.abc import Callable
 from pathlib import PurePosixPath
-from typing import BinaryIO
+from typing import BinaryIO, Self
 
+from pipeline.config import Settings
 from pipeline.domain.enums import FileType
-from pipeline.domain.errors import PermanentStepError
+from pipeline.domain.errors import IncompatibleStepError, PermanentStepError
 from pipeline.domain.pipeline_spec import CompressParams, DecompressParams
-from pipeline.steps.base import CHECKPOINT_EVERY_CHUNKS, StepContext, StepResult, StepRunner
+from pipeline.steps.base import (
+    ARCHIVE_TYPES,
+    CHECKPOINT_EVERY_CHUNKS,
+    StepContext,
+    StepResult,
+    StepRunner,
+    require_input,
+)
 from pipeline.storage.atomic import AtomicWriter, WrittenFile
 from pipeline.storage.local import CHUNK_SIZE
 from pipeline.storage.sniff import SNIFF_BYTES, sniff_file_type
@@ -53,6 +61,12 @@ Position = Callable[[int], int]  # maps bytes copied to input bytes consumed (fo
 class CompressRunner(StepRunner[CompressParams]):
     name = "compress"
 
+    @classmethod
+    def output_type(
+        cls, index: int, current: FileType | None, params: CompressParams
+    ) -> FileType | None:
+        return FileType.GZIP  # any input can be compressed
+
     def run(self, ctx: StepContext[CompressParams]) -> StepResult:
         size = ctx.input_path.stat().st_size
         with open(ctx.input_path, "rb") as src, AtomicWriter(ctx.output_path) as out:
@@ -76,6 +90,25 @@ class CompressRunner(StepRunner[CompressParams]):
 
 class DecompressRunner(StepRunner[DecompressParams]):
     name = "decompress"
+    accepts = ARCHIVE_TYPES
+
+    @classmethod
+    def output_type(
+        cls, index: int, current: FileType | None, params: DecompressParams
+    ) -> FileType | None:
+        require_input(index, cls.name, current, cls.accepts)
+        if params.format is not None and current is not None and params.format != current:
+            raise IncompatibleStepError(
+                index, f"decompress format is {params.format} but the file is {current.value}"
+            )
+        return None  # known only after the archive is opened and its content sniffed
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> Self:
+        return cls(
+            max_bytes=settings.max_decompressed_bytes,
+            max_ratio=settings.max_compression_ratio,
+        )
 
     def __init__(
         self,
