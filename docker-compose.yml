@@ -16,6 +16,9 @@ x-app-env: &app-env
   WEBHOOK_ALLOW_PRIVATE: ${WEBHOOK_ALLOW_PRIVATE:-false}
   WEBHOOK_ALLOW_HTTP: ${WEBHOOK_ALLOW_HTTP:-false}
   PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+  RETENTION_HOURS: ${RETENTION_HOURS:-24}
+  ORPHAN_GRACE_HOURS: ${ORPHAN_GRACE_HOURS:-2}
+  CLEANER_INTERVAL_SECONDS: ${CLEANER_INTERVAL_SECONDS:-300}
 
 services:
   postgres:
@@ -59,6 +62,17 @@ services:
     image: file-pipeline:dev
     command: ["python", "-m", "pipeline.maintenance.reaper"]
     environment: *app-env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  cleaner:
+    image: file-pipeline:dev
+    command: ["python", "-m", "pipeline.maintenance.cleaner"]
+    environment: *app-env
+    volumes:
+      - data:/data
     depends_on:
       migrate:
         condition: service_completed_successfully
