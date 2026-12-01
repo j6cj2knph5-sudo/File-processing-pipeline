@@ -6,7 +6,7 @@ from factories import make_csv, make_json, sample_rows, write_bytes
 from pipeline.domain.enums import FileType
 from pipeline.domain.errors import PermanentStepError, StepInterruptedError
 from pipeline.domain.pipeline_spec import ValidateParams
-from pipeline.steps.registry import REGISTRY, get_runner
+from pipeline.steps.registry import RUNNER_CLASSES, get_runner
 from pipeline.steps.validate import MAX_REPORTED_COLUMNS, ValidateRunner
 
 CSV_PARAMS = ValidateParams(expected_type="csv")
@@ -180,7 +180,7 @@ class TestProgressAndStop:
 class TestRegistry:
     def test_validate_is_registered(self) -> None:
         assert isinstance(get_runner("validate"), ValidateRunner)
-        assert "validate" in REGISTRY
+        assert "validate" in RUNNER_CLASSES
 
     def test_unknown_step_is_a_clear_error(self) -> None:
         with pytest.raises(KeyError, match="no implementation registered for step 'nope'"):

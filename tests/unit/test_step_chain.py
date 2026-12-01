@@ -5,7 +5,7 @@ import pytest
 from pipeline.domain.enums import FileType
 from pipeline.domain.errors import IncompatibleStepError
 from pipeline.domain.pipeline_spec import PipelineSpec, StepSpec
-from pipeline.domain.type_compat import check_chain, check_step
+from pipeline.steps.chain import check_chain, check_step
 
 CSV, JSON, GZIP, ZIP = FileType.CSV, FileType.JSON, FileType.GZIP, FileType.ZIP
 

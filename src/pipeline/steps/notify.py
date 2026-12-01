@@ -11,9 +11,10 @@ status API.
 """
 
 from dataclasses import dataclass
+from typing import Self
 from urllib.parse import urlsplit
 
-from pipeline.config import Settings, get_settings
+from pipeline.config import Settings
 from pipeline.domain.errors import PermanentStepError
 from pipeline.domain.pipeline_spec import NotifyParams
 from pipeline.steps.base import StepContext, StepResult, StepRunner
@@ -45,12 +46,18 @@ class WebhookConfig:
 
 class NotifyRunner(StepRunner[NotifyParams]):
     name = "notify"
+    failure_fails_job = False  # the data is fine; only the notification is missing
+    max_attempts_setting = "retry_max_attempts_notify"
 
-    def __init__(self, config: WebhookConfig | None = None) -> None:
-        self._config = config  # None: read the settings when the step runs
+    def __init__(self, config: WebhookConfig) -> None:
+        self._config = config
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> Self:
+        return cls(WebhookConfig.from_settings(settings))
 
     def run(self, ctx: StepContext[NotifyParams]) -> StepResult:
-        config = self._config or WebhookConfig.from_settings(get_settings())
+        config = self._config
         url = str(ctx.params.webhook_url)
         if ctx.job_id is None:
             raise PermanentStepError("notify needs the job it reports on")
