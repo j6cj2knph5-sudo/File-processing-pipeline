@@ -1,6 +1,8 @@
-# Runtime image shared by `migrate` and `api` (and later `worker`, `reaper`, `cleaner`).
-# Dependencies are installed from uv.lock in a separate layer, so code changes do not reinstall them.
-FROM python:3.12-slim
+# One image definition, two targets:
+#   runtime (default): what runs in production; no test tools.
+#   test:              the same environment plus the dev dependencies and the test suite.
+# Dependencies come from uv.lock with --frozen, so the image installs exactly what was tested.
+FROM python:3.12-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -32,3 +34,16 @@ VOLUME ["/data"]
 EXPOSE 8000
 
 CMD ["uvicorn", "pipeline.api.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
+
+# --- test target -------------------------------------------------------------------------------
+FROM runtime AS test
+
+USER root
+RUN uv sync --frozen \
+    && chown -R app:app /app
+COPY --chown=app:app tests ./tests
+COPY --chown=app:app scripts ./scripts
+USER app
+ENV STORAGE_ROOT=/tmp/pipeline-test-storage
+
+CMD ["pytest"]

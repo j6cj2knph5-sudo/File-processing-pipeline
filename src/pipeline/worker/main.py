@@ -32,6 +32,7 @@ def run_once(
     heartbeat_interval: float = 10.0,
     stall_timeout: float = 120.0,
     progress_interval: float = 2.0,
+    step_timeout: float = 900.0,
 ) -> bool:
     """Claim and run one job. Returns False when the queue was empty."""
     with session_factory() as session:
@@ -49,6 +50,7 @@ def run_once(
         heartbeat_interval=heartbeat_interval,
         stall_timeout=stall_timeout,
         progress_interval=progress_interval,
+        step_timeout=step_timeout,
     )
     return True
 
@@ -64,6 +66,7 @@ def run_forever(settings: Settings, stop: threading.Event) -> None:
         "heartbeat_interval": float(settings.heartbeat_interval_seconds),
         "stall_timeout": float(settings.stall_timeout_seconds),
         "progress_interval": float(settings.progress_min_interval_seconds),
+        "step_timeout": float(settings.step_timeout_seconds),
     }
     log.info("worker.started", worker_id=worker_id)
     try:

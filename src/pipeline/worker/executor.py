@@ -43,7 +43,7 @@ from pipeline.steps.registry import get_runner
 from pipeline.storage import paths
 from pipeline.storage.local import LocalStorage
 from pipeline.worker.backoff import RetryPolicy
-from pipeline.worker.monitor import REASON_CANCEL, LeaseMonitor
+from pipeline.worker.monitor import REASON_CANCEL, REASON_TIMEOUT, LeaseMonitor
 from pipeline.worker.progress import CompositeProgress, StepProgress
 
 log = get_logger(__name__)
@@ -75,9 +75,17 @@ def execute_job(
     heartbeat_interval: float = 10.0,
     stall_timeout: float = 120.0,
     progress_interval: float = 2.0,
+    step_timeout: float = 900.0,
 ) -> None:
     """Run the job until it is COMPLETED, FAILED, CANCELLED, requeued, or the lease is lost."""
-    monitor = LeaseMonitor(session_factory, job_id, lease_token, heartbeat_interval, stall_timeout)
+    monitor = LeaseMonitor(
+        session_factory,
+        job_id,
+        lease_token,
+        heartbeat_interval,
+        stall_timeout,
+        step_timeout=step_timeout,
+    )
     options = _Settings(policy or RetryPolicy(), monitor, progress_interval)
     with job_context(job_id=str(job_id), lease_token=lease_token):
         monitor.start()
@@ -145,7 +153,7 @@ def _run_step(
 ) -> _Current | None:
     """Run one step. Returns the file for the next step, or None if the job stopped here."""
     with job_context(step_index=index, step_type=step.step):
-        options.monitor.report(0)  # a new step starts with a fresh stall timer
+        options.monitor.begin_step()  # a new step starts with fresh stall and timeout clocks
         if not _start(session_factory, job_id, token, index, current.file_id):
             return None
         attempt, max_attempts = _attempts(session_factory, job_id, index)
@@ -191,6 +199,13 @@ def _run_step(
         try:
             result: StepResult = runner.run(ctx)
         except StepInterruptedError:
+            if options.monitor.reason == REASON_TIMEOUT:
+                _transient(
+                    session_factory, job_id, token, index, attempt, max_attempts,
+                    "step exceeded its time limit",
+                    options, step, current,
+                )  # fmt: skip
+                return None
             return _interrupted(session_factory, job_id, token, index, options.monitor.reason)
         except PermanentStepError as e:
             _give_up(

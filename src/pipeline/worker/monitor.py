@@ -23,6 +23,7 @@ from pipeline.logging import get_logger
 log = get_logger(__name__)
 REASON_CANCEL = "cancel"
 REASON_LEASE = "lease"
+REASON_TIMEOUT = "timeout"
 
 
 class LeaseMonitor:
@@ -34,6 +35,7 @@ class LeaseMonitor:
         interval: float,
         stall_timeout: float,
         clock: Callable[[], float] = time.monotonic,
+        step_timeout: float | None = None,
     ) -> None:
         self._sessions = session_factory
         self._job_id = job_id
@@ -41,6 +43,8 @@ class LeaseMonitor:
         self._interval = interval
         self._stall_timeout = stall_timeout
         self._clock = clock
+        self._step_timeout = step_timeout
+        self._step_started = clock()
         self._last_progress = clock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -50,7 +54,17 @@ class LeaseMonitor:
     def report(self, bytes_processed: int) -> None:
         self._last_progress = self._clock()
 
+    def begin_step(self) -> None:
+        """A new step starts: its stall and timeout clocks start now."""
+        self._step_started = self._clock()
+        self._last_progress = self._step_started
+        if self.reason == REASON_TIMEOUT:
+            self.reason = None  # a timeout belongs to the step that timed out, not to the job
+
     def should_stop(self) -> bool:
+        if self.reason is None and self._step_timeout is not None:
+            if self._clock() - self._step_started > self._step_timeout:
+                self.reason = REASON_TIMEOUT
         return self.reason is not None
 
     def start(self) -> None:

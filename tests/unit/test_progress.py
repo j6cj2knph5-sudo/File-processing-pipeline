@@ -52,3 +52,26 @@ def test_a_thousand_rapid_updates_cost_a_handful_of_writes() -> None:
         if throttle.should_write(step // 10):
             writes += 1
     assert 4 <= writes <= 6  # roughly one per 2 seconds, not one per report
+
+
+def test_step_timeout_is_a_separate_reason_and_clears_for_the_next_step() -> None:
+    from pipeline.worker.monitor import REASON_TIMEOUT, LeaseMonitor
+
+    clock = Clock()
+
+    class FakeSessions:
+        def __call__(self):
+            raise AssertionError("no database in this unit test")
+
+    monitor = LeaseMonitor(
+        FakeSessions(), "00000000-0000-0000-0000-000000000000", 1,
+        interval=1, stall_timeout=100, clock=clock, step_timeout=10,
+    )  # fmt: skip
+    monitor.begin_step()
+    clock.now = 5
+    assert monitor.should_stop() is False
+    clock.now = 11
+    assert monitor.should_stop() is True
+    assert monitor.reason == REASON_TIMEOUT
+    monitor.begin_step()  # the next step starts fresh
+    assert monitor.should_stop() is False
